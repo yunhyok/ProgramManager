@@ -112,6 +112,13 @@ internal static class DesktopCheckRunner
             var result = (Task<bool>)run.Invoke(form, new object[] { "fixture refresh", work, false })!;
             Assert(result.GetAwaiter().GetResult() == !fail && install.Enabled, "install action recovers after success/failure while parent was disabled");
         }
+        var statusLabel = (ToolStripStatusLabel)typeof(MainForm).GetField("_status", flags)!.GetValue(form)!;
+        var progressBar = (ToolStripProgressBar)typeof(MainForm).GetField("_progress", flags)!.GetValue(form)!;
+        var cancelButton = (ToolStripDropDownButton)typeof(MainForm).GetField("_cancel", flags)!.GetValue(form)!;
+        var internalCancel = (Task<bool>)run.Invoke(form, new object[] { "fixture timeout", (Func<CancellationToken, Task>)(_ => Task.FromException(new OperationCanceledException("internal"))), false })!;
+        Assert(!internalCancel.GetAwaiter().GetResult() && statusLabel.Text!.StartsWith("작업 실패", StringComparison.Ordinal) && !progressBar.Visible && !cancelButton.Visible, "unrequested OperationCanceledException is treated as failure and clears progress UI");
+        var userCancel = (Task<bool>)run.Invoke(form, new object[] { "fixture cancel", (Func<CancellationToken, Task>)(t => { ((CancellationTokenSource)typeof(MainForm).GetField("_operation", flags)!.GetValue(form)!).Cancel(); return Task.FromCanceled(t); }), false })!;
+        Assert(!userCancel.GetAwaiter().GetResult() && statusLabel.Text == "작업이 취소되었습니다." && !progressBar.Visible && !cancelButton.Visible, "explicit cancellation reports cancel status and clears progress UI");
         var original = platform.SelectedIndex; platform.SelectedIndex = 1 - original;
         Assert(!install.Enabled, "incompatible Windows installer stays disabled");
         platform.SelectedIndex = original; Assert(install.Enabled, "compatible selection re-enables install");

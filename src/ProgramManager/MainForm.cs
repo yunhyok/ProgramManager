@@ -32,6 +32,7 @@ internal sealed class MainForm : Form
     private HostIdentity? _identity;
     private CatalogServer? _server;
     private GitHubApi? _githubApi;
+    private readonly object _githubLock = new();
     private readonly System.Windows.Forms.Timer _cacheTimer = new() { Interval = 60 * 60 * 1000 };
     private readonly System.Windows.Forms.Timer _managerTimer = new() { Interval = 6 * 60 * 60 * 1000 };
     private readonly CancellationTokenSource _managerLifetime = new();
@@ -174,10 +175,10 @@ internal sealed class MainForm : Form
         {
             if (_busy || _settingsOpen || _checkingUpdates) return;
             CleanupTemporaryFiles(false);
-            if (_state.Settings.AppAutoCheck) await RefreshAsync(false);
+            if (_state.Settings.AppAutoCheck && ActivePairing != null) await RefreshAsync(false);
         };
         _cacheTimer.Start();
-        _managerTimer.Tick += async (_, _) => { if (!_settingsOpen && _state.Settings.ManagerAutoCheck) await CheckManagerUpdateAsync(false); };
+        _managerTimer.Tick += async (_, _) => { if (!_settingsOpen && !_checkingUpdates && _state.Settings.ManagerAutoCheck) await CheckManagerUpdateAsync(false); };
         _managerTimer.Start();
         Render();
         ResumeLayout(true);
@@ -470,8 +471,14 @@ internal sealed class MainForm : Form
 
     private async Task ConfigureGitHubAsync(CancellationToken token)
     {
-        var api = await GitHubCredentials.CreateAsync(_state.Settings, token);
-        var old = _githubApi; _githubApi = api; _state.Store.GitHub = api; old?.Dispose();
+        var api = await GitHubCredentials.CreateAsync(_state.Settings, token).ConfigureAwait(false);
+        GitHubApi? old;
+        lock (_githubLock)
+        {
+            if (_quitting || IsDisposed) { api.Dispose(); return; }
+            old = _githubApi; _githubApi = api; _state.Store.GitHub = api;
+        }
+        old?.Dispose();
     }
 
     private async Task GitHubSettingsAsync(IWin32Window? owner = null)
@@ -527,7 +534,7 @@ internal sealed class MainForm : Form
 
     private IProgress<GitHubSyncProgress> GitHubProgress() => new Progress<GitHubSyncProgress>(p =>
     {
-        if (!_busy) return;
+        if (IsDisposed || !_busy) return;
         _progress.Style = ProgressBarStyle.Continuous;
         _progress.Value = p.Total == 0 ? 100 : Math.Max(0, Math.Min(100, p.Completed * 100 / p.Total));
         _status.Text = $"GitHub 동기화 {p.Completed}/{p.Total}개 처리" + (p.Repository.Length > 0 ? " · " + p.Repository + " 확인 완료" : "");
@@ -669,7 +676,7 @@ internal sealed class MainForm : Form
             var app = fresh.Apps.SingleOrDefault(a => a.Id == selected.Id);
             var verifiedRelease = app?.Releases.SingleOrDefault(r => r.Platform == release.Platform && Platforms.Numeric(r.Version) == Platforms.Numeric(release.Version));
             if (app is null || verifiedRelease is null || !SameInstaller(selected, release, app, verifiedRelease)) throw new InvalidDataException("배포 파일 정보가 변경되었습니다. 목록을 새로고침한 후 다시 확인하세요.");
-            var package = await client.DownloadAsync(app, verifiedRelease, _state.Downloads, new Progress<int>(p => { _progress.Style = ProgressBarStyle.Continuous; _progress.Value = Math.Max(0, Math.Min(100, p)); }), token);
+            var package = await client.DownloadAsync(app, verifiedRelease, _state.Downloads, new Progress<int>(p => { if (!IsDisposed && _busy) { _progress.Style = ProgressBarStyle.Continuous; _progress.Value = Math.Max(0, Math.Min(100, p)); } }), token);
             token.ThrowIfCancellationRequested();
             _cancel.Visible = false;
             _status.Text = "설치 프로그램 진행 중 · 설치 창에서 완료해 주세요.";
@@ -723,12 +730,12 @@ internal sealed class MainForm : Form
             Directory.CreateDirectory(staging);
             try
             {
-                var package = await client.DownloadAsync(app, verifiedRelease, staging, new Progress<int>(p => { _progress.Style = ProgressBarStyle.Continuous; _progress.Value = Math.Max(0, Math.Min(100, p)); }), token);
+                var package = await client.DownloadAsync(app, verifiedRelease, staging, new Progress<int>(p => { if (!IsDisposed && _busy) { _progress.Style = ProgressBarStyle.Continuous; _progress.Value = Math.Max(0, Math.Min(100, p)); } }), token);
                 token.ThrowIfCancellationRequested();
                 var destination = ArchiveDownloads.MoveVerified(package, verifiedRelease.FileName, downloads);
                 _status.Text = "ZIP 파일을 다운로드했습니다 · " + destination;
             }
-            finally { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+            finally { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         });
     }
 
@@ -907,7 +914,10 @@ internal sealed class MainForm : Form
             RefreshManagerUpdatesAsync = (force, token) => _managerUpdater.RefreshAsync(force, token),
             RefreshCatalogAsync = async token =>
             {
-                var result = await _state.Store.RefreshGitHubAsync(_state.Settings.GitHubRepositories, token).ConfigureAwait(false);
+                var repositories = _state.Settings.GitHubRepositories;
+                if (_state.Store.GitHub is null && repositories.Count > 0)
+                    await ConfigureGitHubAsync(token).ConfigureAwait(false);
+                var result = await _state.Store.RefreshGitHubAsync(repositories, token).ConfigureAwait(false);
                 var failed = result.Checks.Count(c => c.App is null);
                 try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { if (!IsDisposed) { LoadCatalogs(); Render(); } })); }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
@@ -929,17 +939,21 @@ internal sealed class MainForm : Form
         _progress.Style = ProgressBarStyle.Marquee;
         _progress.Visible = _cancel.Visible = true;
         _status.Text = message;
-        try { await work(_operation.Token); if (_status.Text == message) _status.Text = "준비 완료"; return true; }
-        catch (OperationCanceledException) { _status.Text = "작업이 취소되었습니다."; }
-        catch (Exception) when (_operation.IsCancellationRequested) { _status.Text = "작업이 취소되었습니다."; }
-        catch (Exception ex) { _status.Text = "작업 실패 · 기존 프로그램은 계속 실행할 수 있습니다."; if (showErrors) ShowError(ex); }
+        Exception? failure = null;
+        try { await work(_operation.Token); if (!IsDisposed && _status.Text == message) _status.Text = "준비 완료"; return true; }
+        catch (Exception) when (_operation.IsCancellationRequested) { if (!IsDisposed) _status.Text = "작업이 취소되었습니다."; }
+        catch (Exception ex) { failure = ex; if (!IsDisposed) _status.Text = "작업 실패 · 기존 프로그램은 계속 실행할 수 있습니다."; }
         finally
         {
             _operation.Dispose(); _operation = null;
             _busy = false;
-            _tabs.Enabled = true;
-            _progress.Visible = _cancel.Visible = false;
+            if (!IsDisposed)
+            {
+                _tabs.Enabled = true;
+                _progress.Visible = _cancel.Visible = false;
+            }
         }
+        if (failure != null && showErrors && !IsDisposed) ShowError(failure);
         return false;
     }
 
@@ -984,7 +998,9 @@ internal sealed class MainForm : Form
             _managerUpdater.Dispose();
             _managerLifetime.Dispose();
             _identity?.Dispose();
-            _githubApi?.Dispose();
+            GitHubApi? api;
+            lock (_githubLock) { api = _githubApi; _githubApi = null; _state.Store.GitHub = null; }
+            api?.Dispose();
         }
         base.Dispose(disposing);
         if (disposing) _ownedIcon?.Dispose();

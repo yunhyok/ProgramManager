@@ -154,10 +154,11 @@ internal static class Dialogs
         LocalProgram? result = null;
         form.Finish(release is null ? "저장" : "설치 완료 기록", () =>
         {
+            var selectedPath = path.Text.Trim().Trim('"');
             if (string.IsNullOrWhiteSpace(name.Text)) throw new InvalidDataException("프로그램 이름을 입력하세요.");
-            AppState.ValidateLaunchPath(path.Text.Trim());
+            AppState.ValidateLaunchPath(selectedPath);
             if (version.Text.Trim().Length > 0) Platforms.Numeric(version.Text.Trim());
-            result = new LocalProgram { Id = item?.Id ?? Guid.NewGuid().ToString("N"), Name = name.Text.Trim(), Path = path.Text.Trim(), InstalledVersion = version.Text.Trim(), CatalogId = app?.Id ?? item?.CatalogId ?? "", HostFingerprint = app is null ? item?.HostFingerprint ?? "" : fingerprint, InstalledPlatform = release?.Platform ?? item?.InstalledPlatform ?? "", InstallationKey = item?.Path == path.Text.Trim() ? item.InstallationKey : "" };
+            result = new LocalProgram { Id = item?.Id ?? Guid.NewGuid().ToString("N"), Name = name.Text.Trim(), Path = selectedPath, InstalledVersion = version.Text.Trim(), CatalogId = app?.Id ?? item?.CatalogId ?? "", HostFingerprint = app is null ? item?.HostFingerprint ?? "" : fingerprint, InstalledPlatform = release?.Platform ?? item?.InstalledPlatform ?? "", InstallationKey = item?.Path == selectedPath ? item.InstallationKey : "" };
         });
         return form.ShowDialog(owner) == DialogResult.OK ? result : null;
     }
@@ -319,7 +320,7 @@ internal static class Dialogs
             tabs.Enabled = save.Enabled = false; progress.Visible = true; close.Text = "취소";
             status.Text = "호스트 연결을 확인하고 있습니다…";
             try { await work(operation.Token); }
-            catch (OperationCanceledException) { status.Text = "연결 확인을 취소했습니다."; }
+            catch (Exception) when (operation.IsCancellationRequested) { status.Text = "연결 확인을 취소했습니다."; }
             catch (Exception ex) { status.Text = ex.Message; }
             finally { operation.Dispose(); operation = null; tabs.Enabled = save.Enabled = true; progress.Visible = false; close.Text = "닫기"; RefreshRole(); }
         }

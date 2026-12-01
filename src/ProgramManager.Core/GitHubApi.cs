@@ -182,15 +182,23 @@ public sealed class GitHubApi : IDisposable
         EnsureSuccess(response);
         if (response.Content.Headers.ContentLength is long length && length != expectedSize) throw new InvalidDataException("GitHub 설치 파일 크기가 변경되었습니다. 목록을 새로고침하세요.");
         using var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+#if !NET8_0_OR_GREATER
+        using var abort = timeout.Token.Register(response.Dispose);
+#endif
         var buffer = new byte[81920];
         long total = 0;
         int read;
-        while ((read = await source.ReadAsync(buffer, 0, buffer.Length, timeout.Token).ConfigureAwait(false)) > 0)
+        try
         {
-            total += read;
-            if (total > expectedSize) throw new InvalidDataException("GitHub 설치 파일이 공지된 크기보다 큽니다.");
-            await destination.WriteAsync(buffer, 0, read, timeout.Token).ConfigureAwait(false);
+            while ((read = await source.ReadAsync(buffer, 0, buffer.Length, timeout.Token).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > expectedSize) throw new InvalidDataException("GitHub 설치 파일이 공지된 크기보다 큽니다.");
+                await destination.WriteAsync(buffer, 0, read, timeout.Token).ConfigureAwait(false);
+            }
         }
+        catch (Exception ex) when (timeout.IsCancellationRequested && ex is IOException or ObjectDisposedException or OperationCanceledException)
+        { throw new OperationCanceledException(token.IsCancellationRequested ? token : timeout.Token); }
         if (total != expectedSize) throw new InvalidDataException("GitHub 설치 파일 다운로드가 완전하지 않습니다.");
     }
 
@@ -252,14 +260,22 @@ public sealed class GitHubApi : IDisposable
     {
         if (response.Content.Headers.ContentLength > maximum) throw new InvalidDataException("GitHub 응답이 허용 크기를 넘습니다.");
         using var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+#if !NET8_0_OR_GREATER
+        using var abort = token.Register(response.Dispose);
+#endif
         using var output = new MemoryStream();
         var buffer = new byte[81920];
         int read;
-        while ((read = await source.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
+        try
         {
-            if (output.Length + read > maximum) throw new InvalidDataException("GitHub 응답이 허용 크기를 넘습니다.");
-            output.Write(buffer, 0, read);
+            while ((read = await source.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
+            {
+                if (output.Length + read > maximum) throw new InvalidDataException("GitHub 응답이 허용 크기를 넘습니다.");
+                output.Write(buffer, 0, read);
+            }
         }
+        catch (Exception ex) when (token.IsCancellationRequested && ex is IOException or ObjectDisposedException or OperationCanceledException)
+        { throw new OperationCanceledException(token); }
         return output.ToArray();
     }
     private Operation BeginOperation()

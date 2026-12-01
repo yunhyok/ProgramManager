@@ -99,7 +99,7 @@ public sealed class CatalogServer : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(150));
         try { return RefreshCatalogAsync is { } refresh ? await refresh(timeout.Token).ConfigureAwait(false) : ""; }
-        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or OperationCanceledException or JsonException)
         { return "호스트에서 GitHub 최신 목록을 확인하지 못했습니다. 보관된 배포 목록을 표시합니다. 호스트의 인터넷 연결과 GitHub 설정을 확인하세요."; }
     }
 
@@ -110,7 +110,7 @@ public sealed class CatalogServer : IDisposable
         if (port is < 1024 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
         if (listener is not null) throw new InvalidOperationException("호스트가 이미 실행 중입니다.");
         token.ThrowIfCancellationRequested();
-        var next = new TcpListener(IPAddress.Any, port);
+        var next = CreateListener(port);
         next.Server.ExclusiveAddressUse = true;
         next.Start(16);
         lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -119,25 +119,46 @@ public sealed class CatalogServer : IDisposable
         return Task.CompletedTask;
     }
 
+    private static TcpListener CreateListener(int port)
+    {
+        if (Socket.OSSupportsIPv6)
+        {
+            try
+            {
+                var dual = new TcpListener(IPAddress.IPv6Any, port);
+                dual.Server.DualMode = true;
+                return dual;
+            }
+            catch (SocketException) { }
+        }
+        return new TcpListener(IPAddress.Any, port);
+    }
+
     private async Task AcceptAsync(TcpListener server, CancellationToken token)
     {
         using var stop = token.Register(server.Stop);
         var windowStart = DateTime.UtcNow;
         var requests = 0;
-        try
+        while (!token.IsCancellationRequested)
         {
-            while (!token.IsCancellationRequested)
+            TcpClient client;
+            try { client = await server.AcceptTcpClientAsync().ConfigureAwait(false); }
+            catch (Exception ex) when (token.IsCancellationRequested && (ex is SocketException or ObjectDisposedException or InvalidOperationException)) { break; }
+            catch (Exception ex) when (ex is SocketException or IOException)
             {
-                var client = await server.AcceptTcpClientAsync().ConfigureAwait(false);
-                if ((DateTime.UtcNow - windowStart).TotalMinutes >= 1) { windowStart = DateTime.UtcNow; requests = 0; }
-                // ponytail: global LAN cap, per-peer rate limits if larger fleets exceed 120 connections/minute.
-                if (++requests > 120 || !slots.Wait(0)) { client.Dispose(); continue; }
-                clients.TryAdd(client, 0);
-                var task = ServeAsync(client, token);
-                lock (handlers) { handlers.RemoveAll(t => t.IsCompleted); handlers.Add(task); }
+                if (!server.Server.IsBound) break;
+                try { await Task.Delay(50, token).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                continue;
             }
+            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { break; }
+            if ((DateTime.UtcNow - windowStart).TotalMinutes >= 1) { windowStart = DateTime.UtcNow; requests = 0; }
+            // ponytail: global LAN cap, per-peer rate limits if larger fleets exceed 120 connections/minute.
+            if (++requests > 120 || !slots.Wait(0)) { client.Dispose(); continue; }
+            try { client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+            clients.TryAdd(client, 0);
+            var task = ServeAsync(client, token);
+            lock (handlers) { handlers.RemoveAll(t => t.IsCompleted); handlers.Add(task); }
         }
-        catch (Exception ex) when (token.IsCancellationRequested && (ex is SocketException or ObjectDisposedException or InvalidOperationException)) { }
     }
 
     private async Task ServeAsync(TcpClient client, CancellationToken token)
@@ -247,7 +268,7 @@ public sealed class CatalogServer : IDisposable
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or System.ComponentModel.Win32Exception or OperationCanceledException or ObjectDisposedException or InvalidDataException or JsonException or InvalidOperationException or HttpRequestException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or System.ComponentModel.Win32Exception or OperationCanceledException or ObjectDisposedException or InvalidDataException or JsonException or InvalidOperationException or HttpRequestException or UnauthorizedAccessException or ArgumentException || (deadline.IsCancellationRequested && ex is NullReferenceException))
         { /* Rejected/aborted connection: no untrusted input or secrets enter logs. */ }
         finally { clients.TryRemove(client, out _); slots.Release(); }
     }
@@ -257,12 +278,18 @@ public sealed class CatalogServer : IDisposable
         lifetime?.Cancel();
         listener?.Stop();
         foreach (var client in clients.Keys) client.Close();
-        if (accepting is not null) await accepting.ConfigureAwait(false);
-        Task[] active;
-        lock (handlers) active = handlers.ToArray();
-        await Task.WhenAll(active).ConfigureAwait(false);
-        lock (handlers) handlers.Clear();
-        lifetime?.Dispose(); lifetime = null; listener = null; accepting = null;
+        try
+        {
+            if (accepting is not null) await accepting.ConfigureAwait(false);
+            Task[] active;
+            lock (handlers) active = handlers.ToArray();
+            await Task.WhenAll(active).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (handlers) handlers.Clear();
+            lifetime?.Dispose(); lifetime = null; listener = null; accepting = null;
+        }
     }
 
     public void Dispose() { StopAsync().GetAwaiter().GetResult(); slots.Dispose(); }
@@ -291,9 +318,15 @@ public sealed class CatalogClient : IDisposable
         deadline.CancelAfter(managerUpdates || refreshCatalog ? TimeSpan.FromMinutes(3) : TimeSpan.FromSeconds(30));
         using var client = new TcpClient();
         using var close = deadline.Token.Register(client.Close);
-        using var tls = await ConnectAsync(client, deadline.Token).ConfigureAwait(false);
-        await Wire.WriteAsync(tls, new WireMessage { Operation = operationPrefix + "catalog", Token = info.Token, Capabilities = 1, SupportsArchives = true, ForceManagerRefresh = managerUpdates && forceManagerRefresh, RefreshCatalog = !managerUpdates && refreshCatalog }, deadline.Token).ConfigureAwait(false);
-        var response = await Wire.ReadAsync(tls, CatalogRules.MaxCatalogBytes, deadline.Token).ConfigureAwait(false);
+        using var tls = await ConnectAsync(client, token, deadline.Token).ConfigureAwait(false);
+        WireMessage response;
+        try
+        {
+            await Wire.WriteAsync(tls, new WireMessage { Operation = operationPrefix + "catalog", Token = info.Token, Capabilities = 1, SupportsArchives = true, ForceManagerRefresh = managerUpdates && forceManagerRefresh, RefreshCatalog = !managerUpdates && refreshCatalog }, deadline.Token).ConfigureAwait(false);
+            response = await Wire.ReadAsync(tls, CatalogRules.MaxCatalogBytes, deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, token, deadline.IsCancellationRequested))
+        { throw TranslateNetworkError(ex, token, deadline.IsCancellationRequested); }
         CheckResponse(response);
         var catalog = CatalogRules.Validate(response.Catalog!);
         snapshot = JsonSerializer.Deserialize<Catalog>(JsonSerializer.SerializeToUtf8Bytes(catalog))!;
@@ -318,9 +351,15 @@ public sealed class CatalogClient : IDisposable
         using var close = deadline.Token.Register(client.Close);
         try
         {
-            using var tls = await ConnectAsync(client, deadline.Token).ConfigureAwait(false);
-            await Wire.WriteAsync(tls, new WireMessage { Operation = operationPrefix + "package", Token = info.Token, Capabilities = 1, SupportsArchives = true, Id = app.Id, Version = version, Platform = trusted.Platform }, deadline.Token).ConfigureAwait(false);
-            var response = await Wire.ReadAsync(tls, 65536, deadline.Token).ConfigureAwait(false);
+            using var tls = await ConnectAsync(client, token, deadline.Token).ConfigureAwait(false);
+            WireMessage response;
+            try
+            {
+                await Wire.WriteAsync(tls, new WireMessage { Operation = operationPrefix + "package", Token = info.Token, Capabilities = 1, SupportsArchives = true, Id = app.Id, Version = version, Platform = trusted.Platform }, deadline.Token).ConfigureAwait(false);
+                response = await Wire.ReadAsync(tls, 65536, deadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsTransportFailure(ex, token, deadline.IsCancellationRequested))
+            { throw TranslateNetworkError(ex, token, deadline.IsCancellationRequested); }
             CheckResponse(response);
             var actual = response.Release;
             if (actual is null)
@@ -338,13 +377,15 @@ public sealed class CatalogClient : IDisposable
                 || (!string.IsNullOrEmpty(trusted.Sha256) && !Compat.Equal(actual.Sha256.ToUpperInvariant(), trusted.Sha256.ToUpperInvariant())))
                 throw new InvalidDataException("설치 파일 정보가 카탈로그와 다릅니다. 배포 목록을 새로고침하세요.");
             if (response.Size != trusted.Size) throw new InvalidDataException("설치 파일 크기가 카탈로그와 다릅니다.");
-            await ReceiveFileAsync(tls, temporary, actual.Size, actual.Sha256, progress, deadline.Token).ConfigureAwait(false);
-            deadline.Token.ThrowIfCancellationRequested();
+            await ReceiveFileAsync(tls, temporary, actual.Size, actual.Sha256, progress, token, deadline.Token).ConfigureAwait(false);
+            if (token.IsCancellationRequested) throw new OperationCanceledException(token);
+            if (lifetime.IsCancellationRequested) throw new ObjectDisposedException(nameof(CatalogClient));
+            if (deadline.IsCancellationRequested) throw TimeoutError(null);
             var final = Path.Combine(destination, trustedApp.Id + "-" + version + "-" + trusted.Platform + "-" + actual.Sha256.Substring(0, 12).ToUpperInvariant() + Path.GetExtension(trusted.FileName).ToLowerInvariant());
             Compat.Replace(temporary, final);
             return final;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { Compat.TryDelete(temporary); }
     }
 
     public async Task<string> DownloadDocumentationAsync(CatalogApp app, string destination, CancellationToken token = default)
@@ -361,22 +402,30 @@ public sealed class CatalogClient : IDisposable
         using var close = deadline.Token.Register(client.Close);
         try
         {
-            using var tls = await ConnectAsync(client, deadline.Token).ConfigureAwait(false);
-            await Wire.WriteAsync(tls, new WireMessage { Operation = "documentation", Token = info.Token, Capabilities = 1, Id = trusted.Id }, deadline.Token).ConfigureAwait(false);
-            var response = await Wire.ReadAsync(tls, 8192, deadline.Token).ConfigureAwait(false);
+            using var tls = await ConnectAsync(client, token, deadline.Token).ConfigureAwait(false);
+            WireMessage response;
+            try
+            {
+                await Wire.WriteAsync(tls, new WireMessage { Operation = "documentation", Token = info.Token, Capabilities = 1, Id = trusted.Id }, deadline.Token).ConfigureAwait(false);
+                response = await Wire.ReadAsync(tls, 8192, deadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsTransportFailure(ex, token, deadline.IsCancellationRequested))
+            { throw TranslateNetworkError(ex, token, deadline.IsCancellationRequested); }
             CheckResponse(response);
             if (response.Operation != "documentation" || response.Id != trusted.Id || response.GitHubRepository != trusted.GitHubRepository
                 || response.Size is < 1 or > CatalogRules.MaxDocumentationBytes || !IsSha256(response.Sha256))
                 throw new InvalidDataException("호스트가 보낸 설명 페이지 정보가 올바르지 않습니다.");
-            await ReceiveFileAsync(tls, temporary, response.Size, response.Sha256, null, deadline.Token).ConfigureAwait(false);
+            await ReceiveFileAsync(tls, temporary, response.Size, response.Sha256, null, token, deadline.Token).ConfigureAwait(false);
             // The host creates a self-contained page; reject malformed UTF-8 before opening it locally.
             _ = new System.Text.UTF8Encoding(false, true).GetString(File.ReadAllBytes(temporary));
-            deadline.Token.ThrowIfCancellationRequested();
+            if (token.IsCancellationRequested) throw new OperationCanceledException(token);
+            if (lifetime.IsCancellationRequested) throw new ObjectDisposedException(nameof(CatalogClient));
+            if (deadline.IsCancellationRequested) throw TimeoutError(null);
             var final = Path.Combine(destination, trusted.Id + "-" + response.Sha256.Substring(0, 12).ToUpperInvariant() + ".html");
             Compat.Replace(temporary, final);
             return final;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { Compat.TryDelete(temporary); }
     }
 
     private CatalogApp TrustedApp(string id) => snapshot?.Apps.SingleOrDefault(a => a.Id == id)
@@ -384,7 +433,7 @@ public sealed class CatalogClient : IDisposable
 
     private static bool IsSha256(string value) => value is not null && value.Length == 64 && value.All(Uri.IsHexDigit);
 
-    private static async Task ReceiveFileAsync(Stream source, string temporary, long size, string digest, IProgress<int>? progress, CancellationToken token)
+    private async Task ReceiveFileAsync(Stream source, string temporary, long size, string digest, IProgress<int>? progress, CancellationToken callerToken, CancellationToken deadlineToken)
     {
         using var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, true);
         using var sha = SHA256.Create();
@@ -393,9 +442,13 @@ public sealed class CatalogClient : IDisposable
         var lastPercent = -1;
         while (received < size)
         {
-            var read = await source.ReadAsync(buffer, 0, (int)Math.Min(buffer.Length, size - received), token).ConfigureAwait(false);
+            int read;
+            try { read = await source.ReadAsync(buffer, 0, (int)Math.Min(buffer.Length, size - received), deadlineToken).ConfigureAwait(false); }
+            catch (Exception ex) when (IsTransportFailure(ex, callerToken, deadlineToken.IsCancellationRequested))
+            { throw TranslateNetworkError(ex, callerToken, deadlineToken.IsCancellationRequested); }
             if (read == 0) throw new EndOfStreamException("파일 다운로드가 중단되었습니다.");
-            await file.WriteAsync(buffer, 0, read, token).ConfigureAwait(false);
+            try { await file.WriteAsync(buffer, 0, read, deadlineToken).ConfigureAwait(false); }
+            catch (OperationCanceledException ex) { throw TranslateNetworkError(ex, callerToken, deadlineToken.IsCancellationRequested); }
             sha.TransformBlock(buffer, 0, read, null, 0);
             received += read;
             var percent = (int)(received * 100 / size);
@@ -403,26 +456,89 @@ public sealed class CatalogClient : IDisposable
         }
         sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
         if (!Compat.Equal(Compat.Hex(sha.Hash!), digest.ToUpperInvariant())) throw new InvalidDataException("파일 SHA-256 검증에 실패했습니다.");
-        await file.FlushAsync(token).ConfigureAwait(false);
+        try { await file.FlushAsync(deadlineToken).ConfigureAwait(false); }
+        catch (OperationCanceledException ex) { throw TranslateNetworkError(ex, callerToken, deadlineToken.IsCancellationRequested); }
         file.Flush(true);
     }
 
-    private async Task<SslStream> ConnectAsync(TcpClient client, CancellationToken token)
+    private async Task<SslStream> ConnectAsync(TcpClient client, CancellationToken callerToken, CancellationToken deadlineToken)
     {
-        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(deadlineToken);
         handshake.CancelAfter(TimeSpan.FromSeconds(10));
+#if !NET8_0_OR_GREATER
         using var close = handshake.Token.Register(client.Close);
-        await client.ConnectAsync(info.Host, info.Port).ConfigureAwait(false);
-        var tls = new SslStream(client.GetStream(), false, (_, certificate, _, _) =>
+#endif
+        SslStream? tls = null;
+        try
         {
-            if (certificate is null) return false;
-            using var cert = new X509Certificate2(certificate);
-            var now = DateTime.UtcNow;
-            return now >= cert.NotBefore.ToUniversalTime() && now <= cert.NotAfter.ToUniversalTime()
-                && Compat.Equal(Compat.Hash(cert.RawData), info.Fingerprint.ToUpperInvariant());
-        });
-        try { await tls.AuthenticateAsClientAsync(info.Host, new X509CertificateCollection(), SslProtocols.Tls12, false).ConfigureAwait(false); return tls; }
-        catch { tls.Dispose(); throw; }
+#if NET8_0_OR_GREATER
+            await client.ConnectAsync(info.Host, info.Port, handshake.Token).ConfigureAwait(false);
+#else
+            await client.ConnectAsync(info.Host, info.Port).ConfigureAwait(false);
+#endif
+            try { client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+            tls = new SslStream(client.GetStream(), false, (_, certificate, _, _) =>
+            {
+                if (certificate is null) return false;
+                using var cert = new X509Certificate2(certificate);
+                var now = DateTime.UtcNow;
+                return now >= cert.NotBefore.ToUniversalTime() && now <= cert.NotAfter.ToUniversalTime()
+                    && Compat.Equal(Compat.Hash(cert.RawData), info.Fingerprint.ToUpperInvariant());
+            });
+#if NET8_0_OR_GREATER
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = info.Host,
+                EnabledSslProtocols = SslProtocols.Tls12,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            }, handshake.Token).ConfigureAwait(false);
+#else
+            await tls.AuthenticateAsClientAsync(info.Host, new X509CertificateCollection(), SslProtocols.Tls12, false).ConfigureAwait(false);
+#endif
+            var ready = tls; tls = null;
+            return ready;
+        }
+        catch (Exception ex) when (IsTransportFailure(ex, callerToken, handshake.IsCancellationRequested))
+        {
+            tls?.Dispose();
+            throw TranslateNetworkError(ex, callerToken, handshake.IsCancellationRequested);
+        }
+        catch
+        {
+            tls?.Dispose();
+            throw;
+        }
+    }
+
+    private static bool IsTransportFailure(Exception ex, CancellationToken callerToken, bool timedOut) =>
+        ex is not InvalidDataException and not EndOfStreamException
+        && (callerToken.IsCancellationRequested || timedOut || ex is SocketException or IOException or AuthenticationException or OperationCanceledException or ObjectDisposedException or System.ComponentModel.Win32Exception);
+
+    private Exception TranslateNetworkError(Exception ex, CancellationToken callerToken, bool timedOut)
+    {
+        if (callerToken.IsCancellationRequested) return new OperationCanceledException(callerToken);
+        if (lifetime.IsCancellationRequested) return new ObjectDisposedException(nameof(CatalogClient));
+        if (timedOut) return TimeoutError(ex);
+        if (ex is AuthenticationException)
+            return new AuthenticationException($"호스트({info.Host}:{info.Port}) 인증서를 확인하지 못했습니다. 호스트에서 새 연결 코드를 복사한 뒤 다시 확인하세요.", ex);
+        var socket = FindSocketError(ex);
+        if (socket?.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain)
+            return new IOException($"호스트({info.Host})를 찾을 수 없습니다. 호스트 PC 이름이나 내부망 IP가 바뀌었는지 확인하고 새 연결 코드를 등록하세요.", ex);
+        if (socket?.SocketErrorCode == SocketError.TimedOut)
+            return TimeoutError(ex);
+        if (socket?.SocketErrorCode == SocketError.ConnectionRefused)
+            return new IOException($"호스트({info.Host}:{info.Port})에 연결할 수 없습니다. 호스트 PC에서 Program Manager 호스트가 실행 중인지, IP·포트와 방화벽을 확인하세요.", ex);
+        return new IOException($"호스트({info.Host}:{info.Port})와 통신하지 못했습니다. 호스트 실행 상태, 내부망 IP 변경 여부, 방화벽을 확인한 뒤 다시 시도하세요.", ex);
+    }
+
+    private TimeoutException TimeoutError(Exception? inner) =>
+        new($"호스트({info.Host}:{info.Port})에 연결하거나 응답을 기다리다 시간이 초과되었습니다. 호스트 프로그램 실행 상태, 내부망 IP 변경 여부, 방화벽과 포트를 확인하세요.", inner);
+
+    private static SocketException? FindSocketError(Exception error)
+    {
+        for (Exception? current = error; current != null; current = current.InnerException)
+            if (current is SocketException socket) return socket;
+        return null;
     }
 
     private void CheckResponse(WireMessage response)

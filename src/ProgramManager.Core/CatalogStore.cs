@@ -65,7 +65,7 @@ public sealed partial class CatalogStore
             if (moved && File.Exists(packagePath)) File.Delete(packagePath);
             throw;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { Compat.TryDelete(temporary); }
     }
 
     public string GetPackagePath(string id, string version, string platform = "win10-x64")

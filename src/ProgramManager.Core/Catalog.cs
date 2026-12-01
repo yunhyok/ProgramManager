@@ -127,10 +127,20 @@ public static class JsonFiles
 
     public static T Read<T>(string path, T fallback)
     {
-        if (!File.Exists(path)) return fallback;
-        using var stream = File.OpenRead(path);
-        if (stream.Length > CatalogRules.MaxCatalogBytes) throw new InvalidDataException("JSON 파일이 너무 큽니다.");
-        return JsonSerializer.Deserialize<T>(stream, Options) ?? throw new InvalidDataException("JSON 파일이 비어 있습니다.");
+        for (var retry = 0; ; retry++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return fallback;
+                using var stream = File.OpenRead(path);
+                if (stream.Length > CatalogRules.MaxCatalogBytes) throw new InvalidDataException("JSON 파일이 너무 큽니다.");
+                return JsonSerializer.Deserialize<T>(stream, Options) ?? throw new InvalidDataException("JSON 파일이 비어 있습니다.");
+            }
+            catch (Exception ex) when (retry < 4 && (ex is UnauthorizedAccessException || (ex is IOException io && (uint)io.HResult is 0x80070020 or 0x80070021)))
+            {
+                Thread.Sleep(50 << retry);
+            }
+        }
     }
 
     public static void Write<T>(string path, T value)
@@ -146,6 +156,6 @@ public static class JsonFiles
             { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
             Compat.Replace(temporary, path);
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { Compat.TryDelete(temporary); }
     }
 }

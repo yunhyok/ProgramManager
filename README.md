@@ -1,4 +1,6 @@
-# Program Manager 0.5.3
+# Program Manager 0.5.4
+
+0.5.4에서는 클라이언트 연결·다운로드 안정성과 오류 안내를 개선했습니다. 호스트 연결 시간 초과나 절전·네트워크 변동 시 발생하던 Win32 I/O 중단(`스레드 종료 또는 응용 프로그램 요청 때문에 I/O 작업이 취소되었습니다`)·.NET 4.8 `NullReferenceException`·호스트 수신 루프 중단 문제를 수정하고, IPv4/IPv6 듀얼스택 수신과 KeepAlive, JSON 동시 읽기 재시도, .NET 4.8 GitHub 응답 취소, 오류 대화상자 전 진행 표시 정리 및 내부 취소 오인 방지를 반영했습니다.
 
 0.5.3에서는 안정성과 오류 처리를 개선했습니다. GitHub 릴리스 노트·설명에 제어 문자나 긴 이모지가 포함되어도 저장소 검증이 실패하지 않도록 정리하고, 대용량 캐시 해시 검증 중 다른 캐시 작업이 대기하지 않게 개선했습니다. Windows 7(.NET 4.8) 경로 입력 중 따옴표·특수 문자 크래시, 미확인 캐시 날짜 표시(`0001-01-01`), 호스트 목록 변경 시 영문 예외, 중복 설치 스캔과 리소스 해제를 수정했습니다. 빌드 스크립트가 프로젝트 버전을 기준으로 설치 파일과 버전 일치를 자동 검증합니다.
 
@@ -76,8 +78,8 @@ Windows 선택 목록·검색창·버튼의 높이와 정렬 기준을 통일했
 
 | 컴퓨터 | 설치 파일 | 런타임 |
 | --- | --- | --- |
-| Windows 10/11 64비트 | `ProgramManager-Setup-0.5.3.exe` | .NET 8 포함 |
-| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.5.3-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
+| Windows 10/11 64비트 | `ProgramManager-Setup-0.5.4.exe` | .NET 8 포함 |
+| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.5.4-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
 
 기본 설치 위치는 `%LOCALAPPDATA%\Programs\Program Manager`입니다. 시작 메뉴에서 실행할 수 있고, 바탕화면 바로가기는 기본으로 만들지 않습니다. Windows 로그인 시 자동 실행은 설치 옵션 또는 앱 설정에서 선택합니다.
 

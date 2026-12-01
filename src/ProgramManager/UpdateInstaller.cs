@@ -174,7 +174,7 @@ public static class UpdateInstaller
                 "\r\nLogPath=" + Path.Combine(directory, LogFileName) + "\r\nMessage=업데이트 설치가 시작되었습니다.\r\n", new UTF8Encoding(true));
             Compat.Replace(temp, path);
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally { Compat.TryDelete(temp); }
     }
 
     public static UpdateInstallationResult? TakeResult(string dataDirectory)

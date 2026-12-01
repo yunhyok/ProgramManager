@@ -123,7 +123,7 @@ internal sealed class ManagerUpdater : IDisposable
             File.Move(temporary, final);
             return final;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { Compat.TryDelete(temporary); }
     }
 
     public void Dispose() { disposed = true; api.Dispose(); }

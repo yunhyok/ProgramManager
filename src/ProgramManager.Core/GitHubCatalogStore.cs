@@ -267,12 +267,16 @@ public sealed partial class CatalogStore
                         File.WriteAllText(path + ".sha256", hash, new UTF8Encoding(false));
                     }
                 }
-                finally { lock (cacheLock) { if (File.Exists(temporary)) File.Delete(temporary); } }
+                finally { lock (cacheLock) { Compat.TryDelete(temporary); } }
             }
             lock (cacheLock)
             {
                 release.Sha256 = hash;
-                if (!leases.ContainsKey(path)) { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); File.SetLastWriteTimeUtc(path + ".sha256", DateTime.UtcNow); }
+                if (!leases.ContainsKey(path))
+                {
+                    try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); File.SetLastWriteTimeUtc(path + ".sha256", DateTime.UtcNow); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
                 var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
                 leases.TryGetValue(path, out var count); leases[path] = count + 1;
                 return new PreparedPackage(stream, release, () => { lock (cacheLock) { if (--leases[path] == 0) leases.Remove(path); } });
@@ -298,7 +302,9 @@ public sealed partial class CatalogStore
                 {
                     RejectLink(path);
                     if (new FileInfo(path).Length > CatalogRules.MaxDocumentationBytes) throw new InvalidDataException("캐시된 설명 파일이 너무 큽니다.");
-                    var cached = File.ReadAllBytes(path); File.SetLastWriteTimeUtc(path, DateTime.UtcNow); return cached;
+                    var cached = File.ReadAllBytes(path);
+                    try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    return cached;
                 }
                 downloads.Add(path);
             }
@@ -313,7 +319,7 @@ public sealed partial class CatalogStore
             }
             return bytes;
         }
-        finally { lock (cacheLock) { downloads.Remove(path); if (File.Exists(temporary)) File.Delete(temporary); } gate.Release(); }
+        finally { lock (cacheLock) { downloads.Remove(path); Compat.TryDelete(temporary); } gate.Release(); }
     }
 
     public void CleanupCache(TimeSpan maxIdle)

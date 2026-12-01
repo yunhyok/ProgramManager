@@ -147,7 +147,47 @@ internal static class Program
         await server.StopAsync();
         await server.StartAsync(info.Port);
         await client.FetchCatalogAsync();
+        using (var localhostClient = new CatalogClient(identity.CreatePairing("localhost", info.Port)))
+            Assert((await localhostClient.FetchCatalogAsync()).Apps.Count == 1, "dual-mode server accepts localhost/IPv6 connections");
         await server.StopAsync();
+
+        // Refused connection, stalled-handshake cancellation, and real handshake timeout never leak raw Win32 995 or net48 NullReferenceException.
+        var closedPort = Port();
+        using (var refused = new CatalogClient(identity.CreatePairing("127.0.0.1", closedPort)))
+        {
+            var refusedEx = await CatchAsync(() => refused.FetchCatalogAsync());
+            Assert(refusedEx is IOException && refusedEx.Message.Contains("127.0.0.1:" + closedPort) && refusedEx.Message.Contains("연결"), "refused host gives actionable localized IOException");
+        }
+        var stalled = new TcpListener(IPAddress.Loopback, 0);
+        stalled.Start();
+        var stalledPort = ((IPEndPoint)stalled.LocalEndpoint).Port;
+        var acceptedStalled = new List<TcpClient>();
+        var acceptLoop = Task.Run(async () => { try { while (true) acceptedStalled.Add(await stalled.AcceptTcpClientAsync()); } catch { } });
+        try
+        {
+            using var stalledClient = new CatalogClient(identity.CreatePairing("127.0.0.1", stalledPort));
+            using (var cts = new CancellationTokenSource(200))
+            {
+                var cancelEx = await CatchAsync(() => stalledClient.FetchCatalogAsync(cts.Token));
+                Assert(cancelEx is OperationCanceledException oce && oce.CancellationToken == cts.Token, "stalled handshake cancellation throws caller OperationCanceledException");
+            }
+            var timeoutEx = await CatchAsync(() => stalledClient.FetchCatalogAsync());
+            Assert(timeoutEx is TimeoutException && timeoutEx.Message.Contains("시간이 초과") && timeoutEx.Message.Contains("127.0.0.1:" + stalledPort), "stalled handshake timeout throws localized TimeoutException instead of Win32 995 / NRE");
+        }
+        finally
+        {
+            stalled.Stop();
+            await acceptLoop;
+            foreach (var c in acceptedStalled) c.Dispose();
+        }
+
+        // JsonFiles.Read retries transient sharing locks during concurrent atomic replacement.
+        var retryJson = Path.Combine(root, "retry-read.json");
+        JsonFiles.Write(retryJson, new Catalog());
+        var exclusive = new FileStream(retryJson, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var unlock = Task.Run(() => { Thread.Sleep(150); exclusive.Dispose(); });
+        try { Assert(JsonFiles.Read(retryJson, new Catalog()).SchemaVersion == 1, "JsonFiles.Read retries transient sharing lock"); }
+        finally { await unlock; }
     }
 
     private static async Task Serve(string root, int port)
@@ -182,10 +222,16 @@ internal static class Program
     private static int Port() { var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start(); var port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop(); return port; }
     private static string Hash(byte[] bytes) { using var sha = SHA256.Create(); return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", ""); }
     private static void Assert(bool condition, string name) { if (!condition) throw new InvalidOperationException("FAIL: " + name); }
+    private static async Task<Exception> CatchAsync(Func<Task> operation)
+    {
+        try { await operation(); }
+        catch (Exception ex) { return ex; }
+        throw new Exception("FAIL: expected exception");
+    }
     private static async Task Reject(Func<Task> operation, string name)
     {
         try { await operation(); }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or System.Security.Authentication.AuthenticationException or System.Text.Json.JsonException or ObjectDisposedException or SocketException) { return; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException or System.Security.Authentication.AuthenticationException or System.Text.Json.JsonException or ObjectDisposedException or SocketException or TimeoutException) { return; }
         throw new Exception("FAIL: should reject " + name);
     }
     private sealed class CallbackProgress(Action<int> callback) : IProgress<int> { public void Report(int value) => callback(value); }
