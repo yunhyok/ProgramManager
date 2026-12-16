@@ -61,7 +61,7 @@ internal static class ManagerUpdaterChecks
         using var updater = new ManagerUpdater(Path.Combine(root, "combined-manager"), new GitHubApi("", source));
         var store = new CatalogStore(Path.Combine(root, "combined-catalog"));
         var package = Path.Combine(root, "combined-package.exe"); File.WriteAllBytes(package, [0x4d, 0x5a, 1, 2]);
-        Task.Run(() => store.PublishAsync("example", "Example", "", "1.0", "", package)).GetAwaiter().GetResult();
+        Task.Run(() => store.PublishAsync("example", "Example", "", "1.0", "", package, Platforms.Current)).GetAwaiter().GetResult();
         using var identity = HostIdentity.LoadOrCreate(Path.Combine(root, "combined-identity"));
         var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
@@ -99,8 +99,13 @@ internal static class ManagerUpdaterChecks
         LayoutCheck.Descendants(tabs.TabPages[1]).OfType<Button>().Single(b => b.Text == "목록 새로고침").PerformClick();
         WaitFor("_busy");
         Assert(catalogRefreshes == 1 && state.Cache.Catalog.Apps.Single().Id == "example" && catalogSearch.Text == "Example" && localSearch.Text == "local filter", "catalog refresh contacts the host and preserves both filters");
+        var platform = (ComboBox)typeof(MainForm).GetField("_platform", flags)!.GetValue(form)!;
+        platform.SelectedIndex = 1 - platform.SelectedIndex;
         typeof(MainForm).GetMethod("ShowAppUpdate", flags)!.Invoke(form, new object?[] { "example" });
         Assert(catalogSearch.Text == "" && localSearch.Text == "local filter", "tray navigation clears only the catalog filter");
+        Assert(platform.Text == Platforms.Label(Platforms.Current) &&
+            LayoutCheck.Descendants(tabs.TabPages[1]).OfType<Button>().Single(b => b.Text == "설치 / 업데이트").Enabled,
+            "tray update selects the current Windows target and enables its installer");
         using var menu = new ContextMenuStrip(); form.PopulateTrayMenu(menu);
         menu.Items.Cast<ToolStripItem>().Single(i => i.Text == "업데이트 확인").PerformClick();
         form.PopulateTrayMenu(menu);

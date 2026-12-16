@@ -70,6 +70,38 @@ internal static class DesktopCheckRunner
         }
     }
 
+    private static void CheckCatalogScrolling(MainForm form, TabControl tabs, BindingFlags flags)
+    {
+        var grid = (DataGridView)typeof(MainForm).GetField("_catalog", flags)!.GetValue(form)!;
+        var search = (TextBox)typeof(MainForm).GetField("_catalogSearch", flags)!.GetValue(form)!;
+        var apps = Enumerable.Range(1, 22).Select(i => new CatalogApp { Id = $"app-{i}", Name = $"App {i:00}" }).ToList();
+        typeof(MainForm).GetField("_remote", flags)!.SetValue(form, new Catalog { Apps = apps });
+        var bar = grid.Controls.OfType<VScrollBar>().Single();
+        // Check before any explicit layout, keyboard navigation or scrolling can repair the grid.
+        foreach (var phase in new[] { "first open", "hidden refresh" })
+        {
+            tabs.SelectedIndex = 0;
+            tabs.Enabled = false;
+            typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
+            tabs.Enabled = true;
+            tabs.SelectedIndex = 1;
+            Application.DoEvents();
+            Assert(bar.Visible && bar.Enabled && bar.Maximum >= bar.LargeChange, phase + ": active catalog scrollbar");
+            if (SystemInformation.MouseWheelScrollLines != 0)
+            {
+                var wheel = new MouseEventArgs(MouseButtons.None, 0, 10, grid.ColumnHeadersHeight + 1, -120);
+                typeof(DataGridView).GetMethod("OnMouseWheel", flags)!.Invoke(grid, new object[] { wheel });
+                Assert(grid.FirstDisplayedScrollingRowIndex > 0, phase + ": first mouse wheel scrolls the catalog");
+            }
+            search.Text = "App 01";
+            Assert(grid.RowCount == 1 && !bar.Visible, "short search results hide the scrollbar");
+            search.Clear();
+            Assert(bar.Visible && bar.Enabled, "clearing the search restores scrolling");
+        }
+        tabs.SelectedIndex = 0;
+        Console.WriteLine("PASS: catalog scrolling on first open, hidden refresh and filter reset");
+    }
+
     private static void CheckCatalogActions(string root)
     {
         var state = new AppState(Path.Combine(root, "catalog-actions"));
@@ -164,11 +196,12 @@ internal static class DesktopCheckRunner
         typeof(MainForm).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
         layout?.Prepare(form);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var tabs = (TabControl)typeof(MainForm).GetField("_tabs", flags)!.GetValue(form)!;
+        if (layout != null) CheckCatalogScrolling(form, tabs, flags);
         typeof(MainForm).GetField("_remote", flags)!.SetValue(form, sampleCatalog);
         typeof(MainForm).GetField("_fingerprint", flags)!.SetValue(form, new string('A', 64));
         typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
         layout?.CheckActions(form);
-        var tabs = (TabControl)typeof(MainForm).GetField("_tabs", flags)!.GetValue(form)!;
         for (var index = 0; index < tabs.TabCount; index++)
         {
             tabs.SelectedIndex = index;

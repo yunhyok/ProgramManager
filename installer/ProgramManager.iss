@@ -4,7 +4,7 @@
 #endif
 #define AppName "Program Manager"
 #ifndef AppVersion
-  #define AppVersion "0.5.4"
+  #define AppVersion "0.5.5"
 #endif
 #define AppExe "ProgramManager.exe"
 #ifdef Legacy
@@ -51,7 +51,7 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "autostart"; Description: "Windows 로그인 시 트레이에서 자동 실행"; GroupDescription: "추가 옵션:"; Flags: unchecked
+Name: "autostart"; Description: "Windows 로그인 시 트레이에서 자동 실행"; GroupDescription: "추가 옵션:"; Flags: unchecked; Check: not IsAdminInstallMode
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -62,7 +62,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ProgramManager"; ValueData: """{app}\{#AppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ProgramManager"; ValueData: """{app}\{#AppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart; Check: not IsAdminInstallMode
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{#AppName} {#AppVersion} 실행"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: NormalInstall

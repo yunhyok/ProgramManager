@@ -164,7 +164,7 @@ internal sealed class MainForm : Form
         Shown += async (_, _) =>
         {
             if (startInTray) Hide();
-            await RunAsync("시작 중…", async _ => { LoadCatalogs(); await RestartHostAsync(); LoadCatalogs(); await RefreshInstalledAsync(); CleanupTemporaryFiles(false); Render(); });
+            await RunAsync("시작 중…", async _ => { LoadCatalogs(); await RestartHostAsync(); LoadCatalogs(); await RefreshInstalledAsync(); CleanupTemporaryFiles(false); });
             if (IsDisposed || _quitting) return;
             if (_state.Settings.AppAutoCheck && ActivePairing != null) await RefreshAsync(false);
             if (IsDisposed || _quitting) return;
@@ -405,7 +405,7 @@ internal sealed class MainForm : Form
         {
             _published = await Task.Run(() => _state.Store.Read(), token);
             var info = ActivePairing;
-            if (info is null) { await RefreshInstalledAsync(); Render(); _status.Text = "호스트 미연결 · 설정 → 클라이언트 · 연결에서 호스트가 준 코드를 등록하세요."; return; }
+            if (info is null) { await RefreshInstalledAsync(); _status.Text = "호스트 미연결 · 설정 → 클라이언트 · 연결에서 호스트가 준 코드를 등록하세요."; return; }
             using var client = new CatalogClient(info);
             var catalog = await client.FetchCatalogAsync(token, refreshCatalog: true);
             _state.Cache = new CachedCatalog { Catalog = catalog, CheckedUtc = DateTimeOffset.UtcNow, Fingerprint = info.Fingerprint };
@@ -415,7 +415,6 @@ internal sealed class MainForm : Form
             _published = _state.Store.Read();
             _fingerprint = info.Fingerprint;
             await RefreshInstalledAsync();
-            Render();
             NotifyAppUpdates();
             _status.Text = _catalogWarning.Length > 0 ? _catalogWarning : _remote.Apps.Count == 0 ? "호스트 연결 성공 · 배포 앱 0개. 호스트에서 저장소 선택을 확인하세요." : $"배포 목록 {_remote.Apps.Count}개 확인 완료";
         }, showErrors: manual);
@@ -451,7 +450,10 @@ internal sealed class MainForm : Form
 
     private void ShowAppUpdate(string? id = null)
     {
-        ShowManager(); _catalogSearch.Clear(); _tabs.SelectedIndex = 1;
+        ShowManager();
+        _platform.SelectedIndex = Platforms.Current == Platforms.Modern ? 0 : 1;
+        _catalogSearch.Clear();
+        _tabs.SelectedIndex = 1;
         id ??= _appUpdates.FirstOrDefault().App?.Id;
         foreach (DataGridViewRow row in _catalog.Rows)
             if (row.Tag is CatalogApp app && app.Id == id) { _catalog.CurrentCell = row.Cells[0]; row.Selected = true; break; }

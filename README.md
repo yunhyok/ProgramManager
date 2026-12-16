@@ -1,4 +1,6 @@
-# Program Manager 0.5.4
+# Program Manager 0.5.5
+
+배포 카탈로그를 처음 열거나 다른 탭에서 목록이 갱신된 뒤에도 마우스 휠로 바로 스크롤할 수 있습니다. 트레이에서 앱 업데이트를 선택하면 이 PC의 Windows에 맞는 배포본이 표시됩니다.
 
 0.5.4에서는 클라이언트 연결·다운로드 안정성과 오류 안내를 개선했습니다. 호스트 연결 시간 초과나 절전·네트워크 변동 시 발생하던 Win32 I/O 중단(`스레드 종료 또는 응용 프로그램 요청 때문에 I/O 작업이 취소되었습니다`)·.NET 4.8 `NullReferenceException`·호스트 수신 루프 중단 문제를 수정하고, IPv4/IPv6 듀얼스택 수신과 KeepAlive, JSON 동시 읽기 재시도, .NET 4.8 GitHub 응답 취소, 오류 대화상자 전 진행 표시 정리 및 내부 취소 오인 방지를 반영했습니다.
 
@@ -12,7 +14,7 @@
 
 0.4.4에서는 **호스트 관리**의 중복 **호스트 설정** 버튼을 제거했습니다. 주소·계정·연결 코드는 상단 **설정 → 호스트 · 배포**에서 관리합니다.
 
-이번 빌드·검사 결과는 [0.5.1 검증 기록](docs/verification-0.5.1.md)에 있습니다. 이전 배포·설치 확인 결과는 [0.5.0 검증 기록](docs/verification-0.5.0.md)에서 확인할 수 있습니다.
+이전 배포·설치 확인 결과는 [0.5.1 검증 기록](docs/verification-0.5.1.md)과 [0.5.0 검증 기록](docs/verification-0.5.0.md)에 있습니다.
 
 0.4.3에서는 **오프라인 설명**에 HTML 태그가 그대로 보이던 문제를 수정했습니다. README와 릴리스 본문의 HTML·Markdown 제목, 목록, 표, 강조를 서식으로 표시하고 코드 예제는 원문대로 유지합니다. 호스트를 업데이트한 뒤 설명을 다시 열면 이전 설명 캐시를 새 형식으로 생성합니다.
 
@@ -78,10 +80,12 @@ Windows 선택 목록·검색창·버튼의 높이와 정렬 기준을 통일했
 
 | 컴퓨터 | 설치 파일 | 런타임 |
 | --- | --- | --- |
-| Windows 10/11 64비트 | `ProgramManager-Setup-0.5.4.exe` | .NET 8 포함 |
-| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.5.4-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
+| Windows 10/11 64비트 | `ProgramManager-Setup-0.5.5.exe` | .NET 8 포함 |
+| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.5.5-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
 
-기본 설치 위치는 `%LOCALAPPDATA%\Programs\Program Manager`입니다. 시작 메뉴에서 실행할 수 있고, 바탕화면 바로가기는 기본으로 만들지 않습니다. Windows 로그인 시 자동 실행은 설치 옵션 또는 앱 설정에서 선택합니다.
+모든 사용자용 기본 설치 위치는 Windows의 `Program Files\Program Manager`입니다. 현재 사용자용은 `%LOCALAPPDATA%\Programs\Program Manager`입니다. 설치 화면의 **찾아보기**에서 드라이브나 폴더를 바꿀 수 있습니다. 재설치할 때는 기존 경로가 먼저 표시됩니다.
+
+로그인 시 자동 실행은 각 사용자가 **설정 → 일반**에서 지정합니다. 현재 사용자용은 설치 중에도 선택할 수 있습니다.
 
 이미 등록한 프로그램의 설치 위치와 실행 경로는 유지됩니다. **목록에서 제거**는 대상 프로그램을 삭제하지 않습니다. `.lnk` 등록 시에는 Manager 데이터 폴더에 바로가기를 복사하므로 실행을 확인한 후 바탕화면 바로가기를 정리할 수 있습니다. 대상 EXE 파일 자체는 원래 위치에 두세요.
 
@@ -103,11 +107,11 @@ Windows 선택 목록·검색창·버튼의 높이와 정렬 기준을 통일했
 
 1. 트레이 아이콘을 오른쪽 클릭하고 **업데이트 확인**을 선택합니다. Program Manager 자체와 호스트가 배포하는 설치된 앱을 함께 확인합니다. 호스트·클라이언트 역할별로 Manager를 따로 업데이트하지 않습니다.
 2. 새 버전이 있으면 **업데이트 N개** 안에서 **Program Manager 현재 버전 → 새 버전 · 업데이트 및 재시작**을 선택하고 설치를 확인합니다. 다른 앱도 같은 메뉴 안에 이름·버전으로 표시됩니다. 업데이트가 없으면 이 메뉴는 숨겨집니다.
-3. 진행 상태를 보며 다운로드를 기다립니다. 크기·SHA-256 검증이 끝나면 Manager를 종료하고 설치한 뒤 기존 데이터로 다시 시작합니다. 새 버전 확인이나 알림 표시만으로 설치하지 않으며, 사용자가 업데이트 실행을 선택하고 확인해야 진행합니다.
+3. 크기·SHA-256 검증이 끝나면 현재 사용자용은 업데이트 후 자동으로 다시 시작합니다. 모든 사용자용은 관리자 승인 후 설치 경로를 확인하세요. 별도 데이터 폴더를 쓰는 경우 기존 `--data-dir` 옵션으로 실행하세요.
 
 호스트에 연결된 클라이언트는 **0.3.0 이상 호스트**를 통해 Manager 업데이트를 받아 인터넷 없이 사용할 수 있습니다. 호스트가 이전 버전이면 호스트부터 업데이트하세요. 호스트 PC와 호스트에 연결되지 않은 PC는 공개 저장소 [yunhyok/ProgramManager](https://github.com/yunhyok/ProgramManager)의 Releases를 직접 조회하며 추가 GitHub 인증 정보가 필요하지 않습니다.
 
-Manager의 새 버전 확인에는 호스트의 인터넷 연결이 필요합니다. 설치 전에 기존 Manager 파일을 임시 백업하고, 설치가 실패하면 이전 파일을 복구한 뒤 다시 실행합니다. 복구까지 실패하면 설치 로그와 수동 복구 안내를 표시합니다. 등록 목록과 설정 데이터는 이 파일 교체 대상에 포함하지 않습니다.
+Manager의 새 버전 확인에는 호스트의 인터넷 연결이 필요합니다. 현재 사용자용은 설치 실패 시 이전 파일 복구를 시도합니다. 복구에 실패하면 설치 로그를 확인하고 설치 파일을 직접 실행하세요. 등록 목록과 설정 데이터는 파일 교체 대상에 포함하지 않습니다.
 
 숫자 태그의 정식 Release에서 이 PC의 Windows에 맞는 Manager 설치 파일만 사용합니다. Windows 7용 파일이 없으면 Windows 10/11용 파일을 대신 제안하지 않습니다. 일반 프로그램의 GitHub 배포에 필요한 최소 클라이언트 버전은 계속 0.2.0입니다.
 
@@ -182,7 +186,3 @@ Windows, .NET SDK 8, Inno Setup 6.3 이상 6.x가 필요합니다. .NET Framewor
 ## IntraDrop 통합
 
 현재 구현은 IntraDrop의 트레이 실행, 사용자별 설정과 인증된 연결 방식을 참고합니다. 카탈로그·다운로드 로직은 `src/ProgramManager.Core`, 화면은 WinForms 앱에 있습니다. 향후 IntraDrop과 통합할 때 공통 코어를 사용할 수 있으며, 현재 두 앱의 데이터와 실행은 독립적입니다.
-
-## Installer 0.5.2
-
-Fresh installs and reinstalls show the destination and Browse button. New all-user installs default to Windows Program Files; existing mode, path and settings remain intact. Current-user self-updates explicitly stay unelevated. Machine-wide updates open the standard visible installer for approval and path review; they never pass user data, rollback or executable paths into the elevated updater. If using a custom `--data-dir`, restart with that original option after a machine-wide update.

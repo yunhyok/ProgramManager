@@ -149,6 +149,8 @@ internal static class Ui
         grid.FontChanged += (_, _) => FitHeaders(grid);
         grid.DpiChangedAfterParent += (_, _) => FitHeaders(grid);
         grid.Layout += (_, _) => FitHeaders(grid);
+        // WinForms can leave scrollbars disabled when rows change on a hidden tab.
+        grid.VisibleChanged += (_, _) => { if (grid.Visible) grid.PerformLayout(); };
         return grid;
     }
 
