@@ -149,6 +149,12 @@ internal static class Program
         await client.FetchCatalogAsync();
         using (var localhostClient = new CatalogClient(identity.CreatePairing("localhost", info.Port)))
             Assert((await localhostClient.FetchCatalogAsync()).Apps.Count == 1, "dual-mode server accepts localhost/IPv6 connections");
+        // "localhost" also has an IPv4 address. A host given as an IPv6 address has none, which the default .NET Framework client socket refuses.
+        if (System.Net.Sockets.Socket.OSSupportsIPv6)
+        {
+            using var ipv6Client = new CatalogClient(identity.CreatePairing("::1", info.Port));
+            Assert((await ipv6Client.FetchCatalogAsync()).Apps.Count == 1, "client reaches a host that has only an IPv6 address");
+        }
         await server.StopAsync();
 
         // Refused connection, stalled-handshake cancellation, and real handshake timeout never leak raw Win32 995 or net48 NullReferenceException.

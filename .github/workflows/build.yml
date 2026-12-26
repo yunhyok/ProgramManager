@@ -54,13 +54,6 @@ jobs:
       - name: Check, publish, and build both installers
         shell: pwsh
         run: ./tools/build.ps1
-      - name: TEMPORARY probe
-        shell: pwsh
-        timeout-minutes: 6
-        run: |
-          & tests\ProgramManager.DesktopChecks\bin\Release\net8.0-windows\ProgramManager.DesktopChecks.exe --probe
-          & tests\ProgramManager.DesktopChecks\bin\Release\net48\ProgramManager.DesktopChecks.exe --probe
-          exit 0
       - name: Verify both installer destinations and reinstalls
         shell: pwsh
         run: Get-ChildItem artifacts/installers/*.exe | ForEach-Object { ./scripts/test-installer-path.ps1 -Installer $_.FullName }

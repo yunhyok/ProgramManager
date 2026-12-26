@@ -21,7 +21,6 @@ internal static class DesktopCheckRunner
             if (args.Length == 1 && args[0] == "--installed-check") { InstalledProgramsChecks.Run(root); return 0; }
             if (args.Length == 1 && args[0] == "--docs-check") { OfflineDocumentationChecks.Run(root); return 0; }
             if (args.Length == 2 && args[0] == "--install-detection-check") { InstallDetectionChecks.Run(Path.GetFullPath(args[1])); return 0; }
-            if (args.Length == 1 && args[0] == "--probe") { Probe.Run(root); return 0; }
             if (args.Length == 2 && args[0] == "--render") { Render(root, args[1]); return 0; }
             if (args.Length == 2 && args[0] == "--layout-check")
             {
