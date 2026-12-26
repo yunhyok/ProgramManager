@@ -101,6 +101,14 @@ internal static class Dialogs
             var browse = Ui.Button("찾기…", (_, _) =>
             {
                 using var picker = new OpenFileDialog { Filter = filter, CheckFileExists = true };
+                // Start where the field already points: the folder it names, or the folder of the file it names.
+                try
+                {
+                    var current = box.Text.Trim().Trim('"');
+                    var folder = Directory.Exists(current) ? current : current.Length > 0 ? Path.GetDirectoryName(current) : null;
+                    if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder)) picker.InitialDirectory = folder;
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
                 if (picker.ShowDialog(this) == DialogResult.OK) box.Text = picker.FileName;
             });
             panel.Controls.Add(field);
@@ -158,7 +166,16 @@ internal static class Dialogs
             if (string.IsNullOrWhiteSpace(name.Text)) throw new InvalidDataException("프로그램 이름을 입력하세요.");
             AppState.ValidateLaunchPath(selectedPath);
             if (version.Text.Trim().Length > 0) Platforms.Numeric(version.Text.Trim());
-            result = new LocalProgram { Id = item?.Id ?? Guid.NewGuid().ToString("N"), Name = name.Text.Trim(), Path = selectedPath, InstalledVersion = version.Text.Trim(), CatalogId = app?.Id ?? item?.CatalogId ?? "", HostFingerprint = app is null ? item?.HostFingerprint ?? "" : fingerprint, InstalledPlatform = release?.Platform ?? item?.InstalledPlatform ?? "", InstallationKey = item?.Path == selectedPath ? item.InstallationKey : "" };
+            // A version saved here is the user's statement and outranks what Windows reports until that report changes.
+            // Saving a program whose path and version were left as they were keeps how its version was established.
+            var entered = version.Text.Trim();
+            var untouched = item != null && item.Path == selectedPath && item.InstalledVersion == entered;
+            result = new LocalProgram
+            {
+                Id = item?.Id ?? Guid.NewGuid().ToString("N"), Name = name.Text.Trim(), Path = selectedPath, InstalledVersion = entered, CatalogId = app?.Id ?? item?.CatalogId ?? "",
+                HostFingerprint = app is null ? item?.HostFingerprint ?? "" : fingerprint, InstalledPlatform = release?.Platform ?? item?.InstalledPlatform ?? "", InstallationKey = item?.Path == selectedPath ? item.InstallationKey : "",
+                VersionConfirmed = entered.Length > 0 && (!untouched || item!.VersionConfirmed), ReportedVersion = untouched && entered.Length > 0 ? item!.ReportedVersion : ""
+            };
         });
         return form.ShowDialog(owner) == DialogResult.OK ? result : null;
     }

@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish: build and check main, then create the v<version> tag and GitHub Release'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,12 +26,22 @@ jobs:
       - name: Read version and validate release tag
         id: version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content -LiteralPath 'src/ProgramManager/ProgramManager.csproj'
           $version = [string]$project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
           if ($version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') { throw 'The project must have a numeric release version.' }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'The release tag does not match the project version.' }
+          if ($env:PUBLISH_RELEASE -eq 'true') {
+            # A manual release publishes the head of main under a version that has no tag yet. Stop before the build otherwise.
+            if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Releases are published from main only.' }
+            $tags = @(gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the existing tags.' }
+            if ($tags -ccontains "refs/tags/v$version") { throw "v$version is already released. Raise the project version first." }
+          }
           $commit = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the build commit.' }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
@@ -40,6 +55,9 @@ jobs:
       - name: Verify both installer destinations and reinstalls
         shell: pwsh
         run: Get-ChildItem artifacts/installers/*.exe | ForEach-Object { ./scripts/test-installer-path.ps1 -Installer $_.FullName }
+      - name: Verify installed-program detection against real setup programs
+        shell: pwsh
+        run: ./scripts/test-install-detection.ps1
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -57,8 +75,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Published by a pushed v<version> tag, or by a manual run on main with publish_release, which creates that tag itself.
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'yunhyok/ProgramManager'
+    if: >-
+      github.repository == 'yunhyok/ProgramManager' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main'))
     needs: windows
     runs-on: windows-2022
     permissions:
@@ -73,14 +95,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_VERSION: ${{ needs.windows.outputs.version }}
           RELEASE_COMMIT: ${{ needs.windows.outputs.commit }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RELEASE_TAG -cne "v$env:RELEASE_VERSION") { throw 'The release tag does not match the built version.' }
-          $tagCommit = gh api "repos/$env:GH_REPO/commits/$env:RELEASE_TAG" --jq .sha
-          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $env:RELEASE_COMMIT) { throw 'The remote tag no longer points to the build commit.' }
+          $tag = "v$env:RELEASE_VERSION"
+          $tagged = $env:GITHUB_REF_TYPE -eq 'tag'
+          if ($tagged) {
+            if ($env:GITHUB_REF_NAME -cne $tag) { throw 'The release tag does not match the built version.' }
+            $tagCommit = gh api "repos/$env:GH_REPO/commits/$tag" --jq .sha
+            if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $env:RELEASE_COMMIT) { throw 'The remote tag no longer points to the build commit.' }
+          } else {
+            # Manual release: what was built must still be the head of main, and its version must not be tagged yet.
+            $head = gh api "repos/$env:GH_REPO/commits/main" --jq .sha
+            if ($LASTEXITCODE -ne 0 -or $head -cne $env:RELEASE_COMMIT) { throw 'main moved after this build started. Run the release again.' }
+            $tags = @(gh api "repos/$env:GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the existing tags.' }
+            if ($tags -ccontains "refs/tags/$tag") { throw "$tag is already released. Raise the project version first." }
+          }
           $installerRoot = Join-Path $env:GITHUB_WORKSPACE 'artifacts/installers'
           $manifest = Join-Path $installerRoot 'SHA256SUMS.txt'
           $hashes = @{}
@@ -95,5 +127,8 @@ jobs:
             $path
           }
           $assets += $manifest
-          gh release create $env:RELEASE_TAG @assets --verify-tag --target $env:RELEASE_COMMIT --title "Program Manager $env:RELEASE_VERSION" --generate-notes
+          # A pushed tag must already exist; a manual release creates the tag at the built commit together with the Release.
+          $options = @('--target', $env:RELEASE_COMMIT, '--title', "Program Manager $env:RELEASE_VERSION", '--generate-notes')
+          if ($tagged) { $options += '--verify-tag' }
+          gh release create $tag @assets @options
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
