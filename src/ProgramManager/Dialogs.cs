@@ -9,6 +9,10 @@ internal static class Dialogs
     {
         path = Path.GetFullPath(path);
         if (!File.Exists(path)) throw new FileNotFoundException("설명 파일을 찾을 수 없습니다.", path);
+        // The browser control reads an escaped file address one byte at a time, so a path with letters outside ASCII (a Korean account
+        // name in the data folder, for example) names a file that does not exist and the window stayed empty. Such a page is handed
+        // over as text instead; its address is then about:blank. The pages shown here are single files without linked resources.
+        var text = path.Any(c => c > 127) ? File.ReadAllText(path) : null;
         using var form = new Form();
         Ui.BeginForm(form);
         form.Text = "도움말 / 프로그램 설명 · " + Program.DisplayName;
@@ -16,7 +20,9 @@ internal static class Dialogs
         form.MinimumSize = new Size(560, 400);
         form.StartPosition = FormStartPosition.CenterParent;
         var browser = new WebBrowser { Dock = DockStyle.Fill, AllowWebBrowserDrop = false, IsWebBrowserContextMenuEnabled = false, ScriptErrorsSuppressed = true };
-        browser.Navigating += (_, e) => e.Cancel = e.Url is null || !e.Url.IsFile || !string.Equals(e.Url.LocalPath, path, StringComparison.OrdinalIgnoreCase);
+        browser.Navigating += (_, e) => e.Cancel = e.Url is null || (text is null
+            ? !e.Url.IsFile || !string.Equals(e.Url.LocalPath, path, StringComparison.OrdinalIgnoreCase)
+            : !e.Url.AbsoluteUri.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase));
         browser.NewWindow += (_, e) => e.Cancel = true;
         void FitDocument()
         {
@@ -39,7 +45,11 @@ internal static class Dialogs
         var footer = Ui.Bar(close); footer.Dock = DockStyle.Bottom;
         form.Controls.Add(browser); form.Controls.Add(footer); form.CancelButton = close;
         form.ResumeLayout(true);
-        form.Shown += (_, _) => browser.Navigate(new Uri(path).AbsoluteUri + (section.Length == 0 ? "" : "#" + section));
+        form.Shown += (_, _) =>
+        {
+            if (text is null) browser.Navigate(new Uri(path).AbsoluteUri + (section.Length == 0 ? "" : "#" + section));
+            else browser.DocumentText = text; // FitDocument scrolls to the section once the text is loaded.
+        };
         form.ShowDialog(owner);
     }
 
@@ -101,6 +111,14 @@ internal static class Dialogs
             var browse = Ui.Button("찾기…", (_, _) =>
             {
                 using var picker = new OpenFileDialog { Filter = filter, CheckFileExists = true };
+                // Start where the field already points: the folder it names, or the folder of the file it names.
+                try
+                {
+                    var current = box.Text.Trim().Trim('"');
+                    var folder = Directory.Exists(current) ? current : current.Length > 0 ? Path.GetDirectoryName(current) : null;
+                    if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder)) picker.InitialDirectory = folder;
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
                 if (picker.ShowDialog(this) == DialogResult.OK) box.Text = picker.FileName;
             });
             panel.Controls.Add(field);
@@ -158,7 +176,16 @@ internal static class Dialogs
             if (string.IsNullOrWhiteSpace(name.Text)) throw new InvalidDataException("프로그램 이름을 입력하세요.");
             AppState.ValidateLaunchPath(selectedPath);
             if (version.Text.Trim().Length > 0) Platforms.Numeric(version.Text.Trim());
-            result = new LocalProgram { Id = item?.Id ?? Guid.NewGuid().ToString("N"), Name = name.Text.Trim(), Path = selectedPath, InstalledVersion = version.Text.Trim(), CatalogId = app?.Id ?? item?.CatalogId ?? "", HostFingerprint = app is null ? item?.HostFingerprint ?? "" : fingerprint, InstalledPlatform = release?.Platform ?? item?.InstalledPlatform ?? "", InstallationKey = item?.Path == selectedPath ? item.InstallationKey : "" };
+            // A version saved here is the user's statement and outranks what Windows reports until that report changes.
+            // Saving a program whose path and version were left as they were keeps how its version was established.
+            var entered = version.Text.Trim();
+            var untouched = item != null && item.Path == selectedPath && item.InstalledVersion == entered;
+            result = new LocalProgram
+            {
+                Id = item?.Id ?? Guid.NewGuid().ToString("N"), Name = name.Text.Trim(), Path = selectedPath, InstalledVersion = entered, CatalogId = app?.Id ?? item?.CatalogId ?? "",
+                HostFingerprint = app is null ? item?.HostFingerprint ?? "" : fingerprint, InstalledPlatform = release?.Platform ?? item?.InstalledPlatform ?? "", InstallationKey = item?.Path == selectedPath ? item.InstallationKey : "",
+                VersionConfirmed = entered.Length > 0 && (!untouched || item!.VersionConfirmed), ReportedVersion = untouched && entered.Length > 0 ? item!.ReportedVersion : ""
+            };
         });
         return form.ShowDialog(owner) == DialogResult.OK ? result : null;
     }

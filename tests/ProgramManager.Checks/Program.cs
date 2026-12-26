@@ -18,7 +18,7 @@ internal static class Program
             if (args.Length == 2 && args[0] == "--client") { await Client(args[1]); return 0; }
             var root = Path.Combine(Path.GetTempPath(), "ProgramManagerChecks-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
-            try { await Checks(root); await GitHubTransportChecks.RunAsync(root); await GitHubChecks.RunAsync(root); await GitHubAvailabilityChecks.RunAsync(root); }
+            try { ProductNameChecks.Run(); await Checks(root); await GitHubTransportChecks.RunAsync(root); await GitHubChecks.RunAsync(root); await GitHubAvailabilityChecks.RunAsync(root); }
             finally
             {
                 if (!Path.GetFullPath(root).StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Unexpected test path");
@@ -149,6 +149,12 @@ internal static class Program
         await client.FetchCatalogAsync();
         using (var localhostClient = new CatalogClient(identity.CreatePairing("localhost", info.Port)))
             Assert((await localhostClient.FetchCatalogAsync()).Apps.Count == 1, "dual-mode server accepts localhost/IPv6 connections");
+        // "localhost" also has an IPv4 address. A host given as an IPv6 address has none, which the default .NET Framework client socket refuses.
+        if (System.Net.Sockets.Socket.OSSupportsIPv6)
+        {
+            using var ipv6Client = new CatalogClient(identity.CreatePairing("::1", info.Port));
+            Assert((await ipv6Client.FetchCatalogAsync()).Apps.Count == 1, "client reaches a host that has only an IPv6 address");
+        }
         await server.StopAsync();
 
         // Refused connection, stalled-handshake cancellation, and real handshake timeout never leak raw Win32 995 or net48 NullReferenceException.

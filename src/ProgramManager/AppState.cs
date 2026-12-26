@@ -17,6 +17,13 @@ public sealed class LocalProgram
     public string HostFingerprint { get; set; } = "";
     public string InstalledPlatform { get; set; } = "";
     public string InstallationKey { get; set; } = "";
+    /// <summary>
+    /// InstalledVersion was stated by the user or by a setup run that Program Manager saw complete, not read from Windows.
+    /// It is kept until Windows reports something other than <see cref="ReportedVersion"/>.
+    /// </summary>
+    public bool VersionConfirmed { get; set; }
+    /// <summary>What Windows reported when the version was confirmed; empty until a refresh has seen it.</summary>
+    public string ReportedVersion { get; set; } = "";
 }
 
 public sealed class UserSettings
@@ -96,8 +103,18 @@ public sealed class AppState
         var staged = Clone(Settings);
         var saved = Clone(item);
         var source = Path.GetFullPath(item.Path);
-        var existing = staged.Programs.FirstOrDefault(p => p.Id == saved.Id)
-            ?? staged.Programs.FirstOrDefault(p => SamePath(p.Path, source) || (p.SourcePath.Length > 0 && SamePath(p.SourcePath, source)));
+        var existing = staged.Programs.FirstOrDefault(p => p.Id == saved.Id);
+        if (existing is null)
+        {
+            existing = staged.Programs.FirstOrDefault(p => SamePath(p.Path, source) || (p.SourcePath.Length > 0 && SamePath(p.SourcePath, source)));
+            // Registering a file that is already registered edits that entry. A caller that knows nothing about the distributed app
+            // ("+ 프로그램 등록", a dropped file) must not cut the entry off from it.
+            if (existing is not null && saved.CatalogId.Length == 0)
+            {
+                saved.CatalogId = existing.CatalogId; saved.HostFingerprint = existing.HostFingerprint;
+                saved.InstalledPlatform = existing.InstalledPlatform; saved.InstallationKey = existing.InstallationKey;
+            }
+        }
         if (existing is not null) saved.Id = existing.Id;
         saved.Path = source;
         string? ownedShortcut = null;
@@ -210,6 +227,8 @@ public sealed class AppState
         Path.GetFullPath(item.Path);
         if (item.SourcePath.Length > 0 && !Path.IsPathRooted(item.SourcePath)) throw new InvalidDataException("바로가기 원본 경로가 올바르지 않습니다.");
         if (item.InstalledVersion.Length > 0) CatalogRules.Version(item.InstalledVersion);
+        CatalogRules.Text(item.ReportedVersion, 43);
+        if (item.ReportedVersion.Length > 0) CatalogRules.Version(item.ReportedVersion);
         if (item.CatalogId.Length > 0) CatalogRules.Id(item.CatalogId);
         if (item.HostFingerprint.Length > 0 && !Regex.IsMatch(item.HostFingerprint, "\\A[a-fA-F0-9]{64}\\z")) throw new InvalidDataException("호스트 인증서 정보가 올바르지 않습니다.");
         if ((item.CatalogId.Length == 0) != (item.HostFingerprint.Length == 0)) throw new InvalidDataException("배포 프로그램 ID와 호스트 인증서 정보를 함께 지정해야 합니다.");

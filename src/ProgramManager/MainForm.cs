@@ -42,7 +42,7 @@ internal sealed class MainForm : Form
     private readonly TabPage _hostPage;
     private string _catalogWarning = "";
     private CancellationTokenSource? _operation;
-    private bool _busy, _quitting, _settingsOpen;
+    private bool _busy, _quitting, _settingsOpen, _disposed;
 
     public MainForm(AppState state, bool startInTray)
     {
@@ -436,7 +436,7 @@ internal sealed class MainForm : Form
                 if (apps.Length != 1 || Platforms.Latest(apps[0], Platforms.Current) is null) continue;
                 var found = inventory.Find(apps[0], program, out _);
                 if (found is null) continue;
-                if (found.InstalledVersion.Length == 0) found.InstalledVersion = program.InstalledVersion;
+                InstalledPrograms.KeepConfirmedVersion(found, program);
                 found.CatalogId = apps[0].Id; found.HostFingerprint = fingerprint; found.InstalledPlatform = Platforms.Current;
                 // Preserve registered shortcuts and their launch arguments while the target is unchanged.
                 if (InstalledPrograms.Executable(program.Path).Equals(InstalledPrograms.Executable(found.Path), StringComparison.OrdinalIgnoreCase)) found.Path = program.Path;
@@ -542,8 +542,16 @@ internal sealed class MainForm : Form
         _status.Text = $"GitHub 동기화 {p.Completed}/{p.Total}개 처리" + (p.Repository.Length > 0 ? " · " + p.Repository + " 확인 완료" : "");
     });
 
+    // A repository renamed on GitHub answers under its new name, and what is published for it is stored under that name.
+    private void FollowRenamedRepositories(GitHubSyncResult result)
+    {
+        var next = AppState.Clone(_state.Settings);
+        if (result.FollowRenames(next.GitHubRepositories)) _state.CommitSettings(next);
+    }
+
     private void FinishGitHubSync(GitHubSyncResult result)
     {
+        FollowRenamedRepositories(result);
         _published = result.Catalog;
         LoadCatalogs(); Render();
         _progress.Style = ProgressBarStyle.Continuous; _progress.Value = 100;
@@ -620,12 +628,17 @@ internal sealed class MainForm : Form
         await RunAsync("설치된 프로그램을 찾고 있습니다…", async _ =>
         {
             var existing = _state.FindInstalled(app.Id, _fingerprint);
-            var inventory = await Task.Run(InstalledPrograms.Read);
-            var found = inventory.Find(app, existing, out var reason);
-            if (found != null) { SaveDetected(found, app, _fingerprint); _status.Text = app.Name + " · 설치된 프로그램을 자동 연결했습니다."; }
+            var detection = await Task.Run(() => InstalledPrograms.Read().Detect(app, existing));
+            if (detection.Program is LocalProgram found)
+            {
+                InstalledPrograms.KeepConfirmedVersion(found, existing);
+                SaveDetected(found, app, _fingerprint);
+                _status.Text = app.Name + " · 설치된 프로그램을 자동 연결했습니다.";
+            }
             else
             {
-                var result = Dialogs.EditLocal(this, existing, app: app, fingerprint: _fingerprint, guidance: reason + " 실행 파일과 실제 설치 버전을 확인해 주세요. 버전을 모르면 비워 두세요.");
+                var result = Dialogs.EditLocal(this, detection.Suggestion ?? existing, app: app, fingerprint: _fingerprint, initialPath: detection.Suggestion is null && existing is null && detection.Folder.Length > 0 ? detection.Folder : null,
+                    guidance: detection.Reason + " 실행 파일과 실제 설치 버전을 확인해 주세요. 버전을 모르면 비워 두세요.");
                 if (result != null) { result.InstalledPlatform = Platforms.Current; SaveLocal(result); }
             }
             NotifyAppUpdates();
@@ -669,8 +682,8 @@ internal sealed class MainForm : Form
         await RunAsync("호스트에서 설치 파일 준비 / 다운로드 중…", async token =>
         {
             var info = ActivePairing ?? throw new InvalidOperationException("호스트 연결이 필요합니다.");
-            var inventory = await Task.Run(InstalledPrograms.Read);
-            var installed = inventory.Find(selected, old, out _);
+            var installed = await Task.Run(() => InstalledPrograms.Read().Find(selected, old, out _));
+            if (installed != null) InstalledPrograms.KeepConfirmedVersion(installed, old);
             if (installed != null && Version.TryParse(installed.InstalledVersion, out _) && Platforms.Numeric(installed.InstalledVersion) > Platforms.Numeric(release.Version))
                 throw new InvalidOperationException("현재 설치된 버전이 배포 버전보다 높습니다. 다운그레이드는 진행하지 않습니다.");
             using var client = new CatalogClient(info);
@@ -681,6 +694,8 @@ internal sealed class MainForm : Form
             var package = await client.DownloadAsync(app, verifiedRelease, _state.Downloads, new Progress<int>(p => { if (!IsDisposed && _busy) { _progress.Style = ProgressBarStyle.Continuous; _progress.Value = Math.Max(0, Math.Min(100, p)); } }), token);
             token.ThrowIfCancellationRequested();
             _cancel.Visible = false;
+            // Taken right before setup starts, so the uninstall records it writes stand out from everything already there.
+            var evidence = await Task.Run(() => InstalledPrograms.Read().Evidence(verifiedRelease, package));
             _status.Text = "설치 프로그램 진행 중 · 설치 창에서 완료해 주세요.";
             var start = Path.GetExtension(package).Equals(".msi", StringComparison.OrdinalIgnoreCase)
                 ? new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe"), "/i \"" + package + "\"") { UseShellExecute = true }
@@ -690,25 +705,36 @@ internal sealed class MainForm : Form
             int exit = process.ExitCode;
             if (exit != 0 && exit != 3010) throw new InvalidOperationException($"설치 프로그램이 완료되지 않았습니다 (종료 코드 {exit}). 기존 설치 버전 기록을 유지합니다.");
             _status.Text = "설치 결과에서 실행 파일과 버전을 확인하고 있습니다…";
-            LocalProgram? detected = null;
-            var reason = "";
+            var detection = new Detection();
+            var confirmed = "";
             for (var attempt = 0; attempt < 6; attempt++)
             {
-                var after = await Task.Run(InstalledPrograms.Read);
-                detected = after.Find(app, installed ?? old, out reason);
-                if (InstalledPrograms.ConfirmsInstall(detected, verifiedRelease, exit)) break;
+                detection = await Task.Run(() => InstalledPrograms.Read().Detect(app, installed ?? old, evidence));
+                confirmed = InstalledPrograms.ConfirmedVersion(detection, verifiedRelease, exit);
+                if (confirmed.Length > 0) break;
                 if (attempt < 5) await Task.Delay(1000);
             }
-            if (InstalledPrograms.ConfirmsInstall(detected, verifiedRelease, exit))
+            if (confirmed.Length > 0)
             {
-                SaveDetected(detected!, app, info.Fingerprint);
-                _status.Text = app.Name + " " + detected!.InstalledVersion + " · 내 프로그램에 자동 등록했습니다." + (exit == 3010 ? " · Windows 재시작 필요" : "");
+                var found = detection.Program!;
+                // Setup packaging can report another version than the release it was published as. What Windows reports
+                // is kept as the baseline, so the recorded version is replaced only once that report changes.
+                found.VersionConfirmed = !InstalledPrograms.SameVersion(found.InstalledVersion, confirmed);
+                found.ReportedVersion = found.VersionConfirmed ? found.InstalledVersion : "";
+                found.InstalledVersion = confirmed;
+                SaveDetected(found, app, info.Fingerprint);
+                _status.Text = app.Name + " " + confirmed + " · 내 프로그램에 자동 등록했습니다." + (exit == 3010 ? " · Windows 재시작 필요" : "");
             }
             else
             {
                 ShowManager();
-                if (reason.Length == 0) reason = "요청한 버전의 설치 완료를 확인하지 못했습니다. 설치가 취소되었거나 아직 진행 중일 수 있습니다.";
-                var result = Dialogs.EditLocal(this, detected ?? old, app: app, fingerprint: info.Fingerprint, guidance: reason + " 실행 파일과 실제 설치 버전을 확인해 주세요.");
+                var suggestion = detection.Program ?? detection.Suggestion;
+                var guidance = detection.Fresh
+                    ? detection.Reason + " 실행 파일을 확인해 주세요. 저장하면 " + verifiedRelease.Version + " 설치로 기록합니다."
+                    : (detection.Reason.Length > 0 ? detection.Reason : "요청한 버전의 설치 완료를 확인하지 못했습니다. 설치가 취소되었거나 아직 진행 중일 수 있습니다.")
+                        + " 실행 파일과 실제 설치 버전을 확인해 주세요. 설치를 끝까지 마쳤다면 설치된 버전은 " + verifiedRelease.Version + "입니다.";
+                var result = Dialogs.EditLocal(this, suggestion ?? installed ?? old, app: app, release: detection.Fresh ? verifiedRelease : null, fingerprint: info.Fingerprint,
+                    initialPath: suggestion is null && installed is null && old is null && detection.Folder.Length > 0 ? detection.Folder : null, guidance: guidance);
                 if (result != null) { result.InstalledPlatform = Platforms.Current; SaveLocal(result); _status.Text = app.Name + " · 설치 확인 내용을 저장했습니다."; }
                 else _status.Text = "자동 등록을 완료하지 못했습니다. 기존 기록은 유지됩니다. ‘기존 설치 연결’에서 다시 확인할 수 있습니다.";
             }
@@ -921,7 +947,16 @@ internal sealed class MainForm : Form
                     await ConfigureGitHubAsync(token).ConfigureAwait(false);
                 var result = await _state.Store.RefreshGitHubAsync(repositories, token).ConfigureAwait(false);
                 var failed = result.Checks.Count(c => c.App is null);
-                try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { if (!IsDisposed) { LoadCatalogs(); Render(); } })); }
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed) return;
+                        // Saving the new name can wait for the next check; the list is shown either way.
+                        try { FollowRenamedRepositories(result); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                        LoadCatalogs(); Render();
+                    }));
+                }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
                 return failed == 0 ? "" : $"GitHub 확인 실패 {failed}개 · 해당 앱은 이전 배포 정보를 유지했습니다. 호스트에서 GitHub 설정을 확인하세요.";
             }
@@ -985,8 +1020,10 @@ internal sealed class MainForm : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        // Closing the window disposes it, and Program.Main disposes it once more when the message loop returns.
+        if (disposing && !_disposed)
         {
+            _disposed = true;
             _operation?.Cancel();
             _hostPage.Dispose();
             _managerTimer.Dispose();

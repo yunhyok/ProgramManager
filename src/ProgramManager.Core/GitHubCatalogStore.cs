@@ -28,6 +28,25 @@ public sealed class GitHubSyncResult
 {
     public Catalog Catalog { get; set; } = new();
     public List<GitHubRepositoryCheck> Checks { get; set; } = [];
+    /// <summary>Selected names that GitHub answered under another name in this sync, with the name it reported.</summary>
+    public Dictionary<string, string> Renamed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Gives each selection that GitHub answered under another name that name. What is published is stored under the reported name, so a
+    /// selection that kept the old one would lose its publication as soon as a later check fails. A name that is selected as well is left alone.
+    /// Returns whether a selection changed.
+    /// </summary>
+    public bool FollowRenames(List<GitHubSelection> selections)
+    {
+        var changed = false;
+        foreach (var selection in selections)
+        {
+            if (!Renamed.TryGetValue(selection.Repository, out var name) || selections.Any(s => s.Repository.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
+            selection.Repository = name;
+            changed = true;
+        }
+        return changed;
+    }
 }
 
 public sealed class GitHubSyncProgress
@@ -87,6 +106,7 @@ public sealed partial class CatalogStore
         foreach (var selection in selected.Where(s => !s.IncludePrereleases))
             catalog.Apps.SingleOrDefault(a => a.GitHubRepository.Equals(selection.Repository, StringComparison.OrdinalIgnoreCase))?.Releases.RemoveAll(r => r.IsPrerelease);
         catalog.Apps.RemoveAll(a => a.Releases.Count == 0);
+        var renamed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < checks.Count; i++)
         {
             var app = checks[i].App;
@@ -101,11 +121,12 @@ public sealed partial class CatalogStore
             }
             if (previous is null) catalog.Apps.Add(app);
             else catalog.Apps[catalog.Apps.IndexOf(previous)] = app;
+            if (!app.GitHubRepository.Equals(selected[i].Repository, StringComparison.OrdinalIgnoreCase)) renamed[selected[i].Repository] = app.GitHubRepository;
         }
         CatalogRules.Validate(catalog);
         token.ThrowIfCancellationRequested();
         JsonFiles.Write(CatalogPath, catalog);
-        return new GitHubSyncResult { Catalog = catalog, Checks = checks };
+        return new GitHubSyncResult { Catalog = catalog, Checks = checks, Renamed = renamed };
     }
 
     public async Task<GitHubRepositoryCheck> CheckGitHubRepositoryAsync(GitHubRepository info, GitHubSelection selection, CancellationToken token = default)

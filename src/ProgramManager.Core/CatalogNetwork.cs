@@ -474,7 +474,16 @@ public sealed class CatalogClient : IDisposable
 #if NET8_0_OR_GREATER
             await client.ConnectAsync(info.Host, info.Port, handshake.Token).ConfigureAwait(false);
 #else
-            await client.ConnectAsync(info.Host, info.Port).ConfigureAwait(false);
+            try { await client.ConnectAsync(info.Host, info.Port).ConfigureAwait(false); }
+            catch (ArgumentException) when (Socket.OSSupportsIPv6)
+            {
+                // The default client socket of .NET Framework is IPv4 only. For a host that has only IPv6 addresses it fails with
+                // "None of the discovered or specified addresses match the socket address family" before any connection is tried.
+                var refused = client.Client;
+                client.Client = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+                refused.Dispose();
+                await client.ConnectAsync(info.Host, info.Port).ConfigureAwait(false);
+            }
 #endif
             try { client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); } catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
             tls = new SslStream(client.GetStream(), false, (_, certificate, _, _) =>

@@ -19,6 +19,7 @@ internal static class GitHubChecks
         Check(await api.GetCurrentUserAsync() == "owner", "authenticated owner");
         var repositories = await api.ListRepositoriesAsync("owner");
         Check(repositories.Count == 1 && repositories[0].Private, "private repository listing");
+        Check(repositories[0].FullName == "owner/program", "repositories the app does not address are left out instead of failing the list");
         var catalog = (await store.RefreshGitHubAsync(selected)).Catalog;
         var app = catalog.Apps.Single();
         Check(app.Releases.Count == 2 && app.Releases.Single(r => r.Platform == "win7").FileName.Contains("win7"), "separate OS selection");
@@ -194,6 +195,19 @@ internal static class GitHubChecks
         Check(capacity.Catalog.Apps.Count == 200 && capacity.Checks.Single().App is null && capacity.Checks.Single().Error.Contains("200"), "catalog capacity is a repository result and keeps manual entries");
         var aliases = await new CatalogStore(Path.Combine(root, "alias-catalog")) { GitHub = api }.RefreshGitHubAsync(new[] { new GitHubSelection { Repository = "owner/good" }, new GitHubSelection { Repository = "owner/alias" } });
         Check(aliases.Catalog.Apps.Count == 1 && aliases.Checks.Count(c => c.Error != "") == 1, "canonical repository alias conflict does not abort healthy publication");
+        // A repository renamed on GitHub still answers to its old name and reports the new one.
+        var renamedStore = new CatalogStore(Path.Combine(root, "renamed-catalog")) { GitHub = api };
+        var renamedSelection = new List<GitHubSelection> { new GitHubSelection { Repository = "owner/alias", ModernAssetPattern = "App-*.exe", IncludePrereleases = true } };
+        var renamed = await renamedStore.RefreshGitHubAsync(renamedSelection);
+        Check(renamed.Catalog.Apps.Single().GitHubRepository == "owner/good" && renamed.Renamed.Count == 1 && renamed.Renamed["owner/alias"] == "owner/good", "a renamed repository is published under the name GitHub reports");
+        Check(renamed.FollowRenames(renamedSelection) && renamedSelection.Single().Repository == "owner/good" && renamedSelection[0].ModernAssetPattern == "App-*.exe" && renamedSelection[0].IncludePrereleases, "the selection follows the new name and keeps its settings");
+        Check(!renamed.FollowRenames(renamedSelection), "a followed name is not changed again");
+        handler.Modes["good"] = "timeout";
+        var unreachable = await renamedStore.RefreshGitHubAsync(renamedSelection);
+        Check(unreachable.Checks.Single().App is null && unreachable.Catalog.Apps.Single().GitHubRepository == "owner/good" && unreachable.Renamed.Count == 0, "a failed check keeps what was published for the renamed repository");
+        handler.Modes["good"] = "good";
+        var both = new List<GitHubSelection> { new GitHubSelection { Repository = "owner/good" }, new GitHubSelection { Repository = "owner/alias" } };
+        Check(aliases.Renamed.Count == 0 && !renamed.FollowRenames(both) && both[1].Repository == "owner/alias", "a name that is selected as well is not taken twice");
         Console.WriteLine("PASS: per-repository preflight, partial sync, retained failures, progress, cancellation and atomic commit preservation");
     }
 
@@ -329,7 +343,13 @@ internal static class GitHubChecks
             var path = request.RequestUri!.AbsolutePath;
             object payload;
             if (path == "/user") payload = new { login = "owner" };
-            else if (path == "/user/repos") payload = new[] { new { full_name = "owner/program", description = "Private example", @private = true } };
+            else if (path == "/user/repos") payload = new[]
+            {
+                new { full_name = "owner/program", description = "Private example", @private = true },
+                // GitHub lists every repository the token reaches, including names this app does not address.
+                new { full_name = "owner/.github", description = "Account profile", @private = false },
+                new { full_name = "other/-notes", description = "Another account", @private = false }
+            };
             else if (path == "/repos/owner/program") payload = new { full_name = "owner/program", description = ControlAndLongNotes ? "Private \x1b[31mexample\x00" : "Private example", @private = true };
             else if (path == "/repos/owner/program/releases")
             {

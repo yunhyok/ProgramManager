@@ -32,6 +32,7 @@ internal static class GitHubDialogs
         {
             if (mode.SelectedIndex == 2 && account.Text.Trim().Length == 0) throw new InvalidDataException("공개 저장소 방식에서는 GitHub 계정 또는 조직을 입력하세요.");
             if (mode.SelectedIndex == 1 && credential.Text.Trim().Length == 0 && current.GitHubTokenProtected.Length == 0) throw new InvalidDataException("GitHub 토큰을 입력하세요.");
+            if (mode.SelectedIndex == 1) GitHubCredentials.ValidateToken(credential.Text.Trim());
             result = new SettingsChange { Owner = account.Text.Trim(), AuthMode = mode.SelectedIndex, Token = credential.Text.Trim(), RetentionDays = (int)days.Value };
         });
         return form.ShowDialog(owner) == DialogResult.OK ? result : null;

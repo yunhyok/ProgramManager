@@ -6,7 +6,7 @@ namespace ProgramManager;
 
 internal static class Program
 {
-    public const string Version = "0.5.5";
+    public const string Version = "0.6.0";
     public const string DisplayName = "Program Manager " + Version;
     public static string DataDirectory { get; private set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ProgramManager");
     public static uint ShowMessage { get; private set; }
@@ -17,6 +17,9 @@ internal static class Program
 #if NET48
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        // Windows 7 supports TLS 1.2 but leaves it off unless a program asks for it, and GitHub accepts nothing older.
+        // Later Windows versions keep the system default, as Microsoft recommends for .NET Framework 4.7 and later.
+        if (Environment.OSVersion.Version < new System.Version(6, 2)) System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
 #else
         ApplicationConfiguration.Initialize();
 #endif

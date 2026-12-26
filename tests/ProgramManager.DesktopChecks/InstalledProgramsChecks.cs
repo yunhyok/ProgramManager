@@ -102,6 +102,7 @@ internal static class InstalledProgramsChecks
             Assert(ambiguous.Find(app, null, out _) is null, "uninstall helpers cannot become launch entries");
             var unrelated = inventory.Find(new CatalogApp { Id = "unrelated", Name = "Unrelated program" }, null, out _);
             Assert(unrelated is null, "unrelated installed applications are not registered");
+            DetectionChecks.Run(executable, second);
         }
         Console.WriteLine("PASS: read-only installed inventory, file version, cancellation/ambiguity, shortcut-preserving registration, version refresh and tray updates");
     }

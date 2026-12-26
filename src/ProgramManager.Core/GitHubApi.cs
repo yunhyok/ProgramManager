@@ -68,10 +68,12 @@ public sealed class GitHubApi : IDisposable
         http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
+    private static bool IsRepositoryName(string? value) => value is not null
+        && Regex.IsMatch(value, "\\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\\z") && !value.EndsWith(".git", StringComparison.OrdinalIgnoreCase);
+
     public static string RepositoryName(string value)
     {
-        if (value is null || !Regex.IsMatch(value, "\\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\\z") || value.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("GitHub 저장소는 소유자/저장소 형식으로 입력하세요.");
+        if (!IsRepositoryName(value)) throw new InvalidDataException("GitHub 저장소는 소유자/저장소 형식으로 입력하세요.");
         return value;
     }
 
@@ -106,8 +108,9 @@ public sealed class GitHubApi : IDisposable
             using var json = await JsonAsync(route + "&sort=updated&per_page=100&page=" + page, token).ConfigureAwait(false);
             foreach (var item in json.RootElement.EnumerateArray())
             {
-                var fullName = RepositoryName(Text(item, "full_name"));
-                if (!fullName.StartsWith(owner + "/", StringComparison.OrdinalIgnoreCase)) continue;
+                var fullName = Text(item, "full_name");
+                // An account can hold repositories this app does not address, such as ".github"; they are left out instead of failing the whole list.
+                if (!fullName.StartsWith(owner + "/", StringComparison.OrdinalIgnoreCase) || !IsRepositoryName(fullName)) continue;
                 repos[fullName] = new GitHubRepository { FullName = fullName, Description = Limited(Text(item, "description"), 10000), Private = item.TryGetProperty("private", out var privacy) && privacy.GetBoolean() };
             }
             if (json.RootElement.GetArrayLength() < 100) return repos.Values.OrderBy(r => r.FullName, StringComparer.OrdinalIgnoreCase).ToList();
