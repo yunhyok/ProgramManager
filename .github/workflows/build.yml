@@ -67,6 +67,19 @@ jobs:
           path: artifacts/layout/**/layout-report.txt
           if-no-files-found: ignore
           retention-days: 7
+      - name: Take the release text for this version
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # docs/release-notes/<version>.md becomes the text of the Release. It travels with the installers so that the
+          # release job publishes what this commit says; without the file GitHub's generated notes are used.
+          $ErrorActionPreference = 'Stop'
+          $notes = "docs/release-notes/$env:RELEASE_VERSION.md"
+          if ((Test-Path -LiteralPath $notes -PathType Leaf) -and ([string](Get-Content -LiteralPath $notes -Raw)).Trim().Length -gt 0) {
+            Copy-Item -LiteralPath $notes -Destination 'artifacts/installers/RELEASE_NOTES.md'
+            Write-Host "Release text: $notes"
+          } else { Write-Host "No $notes; a release of this version would use generated notes." }
       - uses: actions/upload-artifact@v4
         with:
           name: ProgramManager-${{ steps.version.outputs.version }}-installers
@@ -74,6 +87,7 @@ jobs:
             artifacts/installers/ProgramManager-Setup-${{ steps.version.outputs.version }}.exe
             artifacts/installers/ProgramManager-Setup-${{ steps.version.outputs.version }}-win7.exe
             artifacts/installers/SHA256SUMS.txt
+            artifacts/installers/RELEASE_NOTES.md
           if-no-files-found: error
           retention-days: 14
 
@@ -131,7 +145,10 @@ jobs:
           }
           $assets += $manifest
           # A pushed tag must already exist; a manual release creates the tag at the built commit together with the Release.
-          $options = @('--target', $env:RELEASE_COMMIT, '--title', "Program Manager $env:RELEASE_VERSION", '--generate-notes')
+          $options = @('--target', $env:RELEASE_COMMIT, '--title', "Program Manager $env:RELEASE_VERSION")
+          # The text written for this version in docs/release-notes, when the build found one.
+          $notes = Join-Path $installerRoot 'RELEASE_NOTES.md'
+          if (Test-Path -LiteralPath $notes -PathType Leaf) { $options += @('--notes-file', $notes) } else { $options += '--generate-notes' }
           if ($tagged) { $options += '--verify-tag' }
           gh release create $tag @assets @options
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }

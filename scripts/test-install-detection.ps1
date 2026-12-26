@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param([string]$InnoCompiler = '', [switch]$Force)
 
-# Builds two sample installers and lets the desktop checks install them, read what they wrote and remove them.
-# This changes the machine it runs on, so it is meant for CI runners. Run tools\build.ps1 first.
+# Builds sample installers and lets the desktop checks install them, read what they wrote and remove them.
+# This changes the machine it runs on and needs administrator rights, so it is meant for CI runners. Run tools\build.ps1 first.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -and !$Force) {
     throw 'This check installs and removes sample programs. It runs on CI runners; use -Force only on a disposable test machine.'
@@ -33,12 +33,23 @@ if (Test-Path -LiteralPath $output) { Remove-Item -LiteralPath $output -Recurse 
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $script = Join-Path $repoRoot 'tests\ProgramManager.DesktopChecks\Fixtures\DetectionFixture.iss'
 
-# 2.0.0 is packaged with a version that was not raised (1.4.0), the compiler's default record title and no icon.
-& $InnoCompiler '/Q' '/DAppVersion=1.4.0' '/DOutputName=DetectionSample-Setup-2.0.0' "/DOutputDir=$output" "/DPayload=$payload" $script
-if ($LASTEXITCODE -ne 0) { throw 'Sample installer 2.0.0 compilation failed.' }
-# 2.1.0 spells out the localized "<name> version <version>" title and adds an icon and a second program file.
-& $InnoCompiler '/Q' '/DAppVersion=2.1.0' '/DOutputName=DetectionSample-Setup-2.1.0' "/DOutputDir=$output" "/DPayload=$payload" '/DTitleWithWord' '/DWithIcon' '/DHelper' $script
-if ($LASTEXITCODE -ne 0) { throw 'Sample installer 2.1.0 compilation failed.' }
+# Three ways of installing, each recorded by Windows in another place: for the current user (HKEY_CURRENT_USER), and for
+# all users with administrator rights, which Inno Setup requires by default (HKEY_LOCAL_MACHINE, in the 32-bit view or,
+# for a setup that installs in 64-bit mode, in the 64-bit view). The names and ids are the ones InstallDetectionChecks expects.
+$variants = @(
+    @{ Stem = 'DetectionSample';            Id = '6F0B8E0E-5D0B-4F62-9C61-6F1B5E7B2A11'; Defines = @() },
+    @{ Stem = 'DetectionSample-AllUsers';   Id = '6F0B8E0E-5D0B-4F62-9C61-6F1B5E7B2A12'; Defines = @('/DAllUsers') },
+    @{ Stem = 'DetectionSample-AllUsers64'; Id = '6F0B8E0E-5D0B-4F62-9C61-6F1B5E7B2A13'; Defines = @('/DAllUsers', '/DBits64') }
+)
+foreach ($variant in $variants) {
+    $common = @('/Q', "/DAppGuid=$($variant.Id)", "/DOutputDir=$output", "/DPayload=$payload") + $variant.Defines
+    # 2.0.0 is packaged with a version that was not raised (1.4.0), the compiler's default record title and no icon.
+    & $InnoCompiler @common '/DAppVersion=1.4.0' "/DOutputName=$($variant.Stem)-Setup-2.0.0" $script
+    if ($LASTEXITCODE -ne 0) { throw "Sample installer $($variant.Stem) 2.0.0 compilation failed." }
+    # 2.1.0 spells out the localized "<name> version <version>" title and adds an icon and a second program file.
+    & $InnoCompiler @common '/DAppVersion=2.1.0' "/DOutputName=$($variant.Stem)-Setup-2.1.0" '/DTitleWithWord' '/DWithIcon' '/DHelper' $script
+    if ($LASTEXITCODE -ne 0) { throw "Sample installer $($variant.Stem) 2.1.0 compilation failed." }
+}
 
 $env:PROGRAM_MANAGER_REAL_INSTALL_CHECK = '1'
 try {

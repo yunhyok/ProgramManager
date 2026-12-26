@@ -551,7 +551,8 @@ internal sealed class MainForm : Form
 
     private void FinishGitHubSync(GitHubSyncResult result)
     {
-        FollowRenamedRepositories(result);
+        // Saving the new name can wait for the next sync; what was published is shown either way.
+        try { FollowRenamedRepositories(result); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
         _published = result.Catalog;
         LoadCatalogs(); Render();
         _progress.Style = ProgressBarStyle.Continuous; _progress.Value = 100;

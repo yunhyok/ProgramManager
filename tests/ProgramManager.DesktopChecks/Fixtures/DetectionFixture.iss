@@ -1,6 +1,10 @@
 ; Sample setup programs for scripts\test-install-detection.ps1 (CI runners only).
-; They install one existing Windows tool under another name for the current user, so the detection of
-; installed programs can be checked against what a real Inno Setup installer writes. Nothing here is shipped.
+; They install one existing program file under another name, so the detection of installed programs can be
+; checked against what a real Inno Setup installer writes. Nothing here is shipped.
+;
+; Without further defines the sample installs for the current user and records itself under HKEY_CURRENT_USER.
+; AllUsers makes it require administrator rights, as Inno Setup does by default: it then installs under
+; Program Files and records itself under HKEY_LOCAL_MACHINE, in the 32-bit view unless Bits64 is defined too.
 #ifndef AppVersion
   #error AppVersion is required.
 #endif
@@ -13,11 +17,15 @@
 #ifndef Payload
   #error Payload is required.
 #endif
+#ifndef AppGuid
+  #define AppGuid "6F0B8E0E-5D0B-4F62-9C61-6F1B5E7B2A11"
+#endif
+#define AppIdValue "{{" + AppGuid + "}"
 #define AppName "Fixture Tool Suite"
 #define AppExe "Fixture Tool.exe"
 
 [Setup]
-AppId={{6F0B8E0E-5D0B-4F62-9C61-6F1B5E7B2A11}
+AppId={#AppIdValue}
 AppName={#AppName}
 AppVersion={#AppVersion}
 #ifdef TitleWithWord
@@ -29,7 +37,15 @@ AppPublisher=Program Manager checks
 DefaultDirName={autopf}\Program Manager Detection Fixture
 DisableDirPage=yes
 DisableProgramGroupPage=yes
+#ifdef AllUsers
+PrivilegesRequired=admin
+#else
 PrivilegesRequired=lowest
+#endif
+#ifdef Bits64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
 Compression=lzma2
