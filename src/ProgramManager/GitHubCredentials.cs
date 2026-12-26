@@ -5,9 +5,22 @@ namespace ProgramManager;
 
 internal static class GitHubCredentials
 {
+    /// <summary>Refuses a token that GitHub cannot have issued, before it is saved.</summary>
+    public static void ValidateToken(string token)
+    {
+        if (token.Any(char.IsWhiteSpace)) throw new InvalidDataException("GitHub 토큰에 공백이나 줄바꿈이 들어 있습니다. 토큰만 다시 복사해 붙여 넣으세요.");
+    }
+
     public static async Task<GitHubApi> CreateAsync(UserSettings settings, CancellationToken token)
     {
-        if (settings.GitHubTokenProtected.Length > 0) return new GitHubApi(Secrets.Unprotect(settings.GitHubTokenProtected));
+        if (settings.GitHubTokenProtected.Length > 0)
+        {
+            // A saved token that cannot be read here (settings copied from another account or PC, a damaged file) or used is a sign-in
+            // problem like the ones below. The host keeps serving what it already holds, so this must not look like a failure to start.
+            try { return new GitHubApi(Secrets.Unprotect(settings.GitHubTokenProtected)); }
+            catch (Exception ex) when (ex is ArgumentException or FormatException or System.Security.Cryptography.CryptographicException)
+            { throw new InvalidOperationException("저장된 GitHub 토큰을 사용할 수 없습니다. GitHub 설정에서 토큰을 다시 입력하세요.", ex); }
+        }
         if (!settings.UseGitHubCli) return new GitHubApi();
         // Ask the user's existing CLI login; the credential stays in host memory.
         using var process = new Process { StartInfo = new ProcessStartInfo("gh.exe", "auth token --hostname github.com") { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true } };

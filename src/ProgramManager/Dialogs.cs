@@ -9,6 +9,10 @@ internal static class Dialogs
     {
         path = Path.GetFullPath(path);
         if (!File.Exists(path)) throw new FileNotFoundException("설명 파일을 찾을 수 없습니다.", path);
+        // The browser control reads an escaped file address one byte at a time, so a path with letters outside ASCII (a Korean account
+        // name in the data folder, for example) names a file that does not exist and the window stayed empty. Such a page is handed
+        // over as text instead; its address is then about:blank. The pages shown here are single files without linked resources.
+        var text = path.Any(c => c > 127) ? File.ReadAllText(path) : null;
         using var form = new Form();
         Ui.BeginForm(form);
         form.Text = "도움말 / 프로그램 설명 · " + Program.DisplayName;
@@ -16,7 +20,9 @@ internal static class Dialogs
         form.MinimumSize = new Size(560, 400);
         form.StartPosition = FormStartPosition.CenterParent;
         var browser = new WebBrowser { Dock = DockStyle.Fill, AllowWebBrowserDrop = false, IsWebBrowserContextMenuEnabled = false, ScriptErrorsSuppressed = true };
-        browser.Navigating += (_, e) => e.Cancel = e.Url is null || !e.Url.IsFile || !string.Equals(e.Url.LocalPath, path, StringComparison.OrdinalIgnoreCase);
+        browser.Navigating += (_, e) => e.Cancel = e.Url is null || (text is null
+            ? !e.Url.IsFile || !string.Equals(e.Url.LocalPath, path, StringComparison.OrdinalIgnoreCase)
+            : !e.Url.AbsoluteUri.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase));
         browser.NewWindow += (_, e) => e.Cancel = true;
         void FitDocument()
         {
@@ -39,7 +45,11 @@ internal static class Dialogs
         var footer = Ui.Bar(close); footer.Dock = DockStyle.Bottom;
         form.Controls.Add(browser); form.Controls.Add(footer); form.CancelButton = close;
         form.ResumeLayout(true);
-        form.Shown += (_, _) => browser.Navigate(new Uri(path).AbsoluteUri + (section.Length == 0 ? "" : "#" + section));
+        form.Shown += (_, _) =>
+        {
+            if (text is null) browser.Navigate(new Uri(path).AbsoluteUri + (section.Length == 0 ? "" : "#" + section));
+            else browser.DocumentText = text; // FitDocument scrolls to the section once the text is loaded.
+        };
         form.ShowDialog(owner);
     }
 

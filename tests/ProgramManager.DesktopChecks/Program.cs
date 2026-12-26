@@ -59,6 +59,7 @@ internal static class DesktopCheckRunner
             ManagerUpdaterChecks.Run(root);
             UpdateInstallerChecks.Run(root);
             ConnectionSettingsChecks.Run(root);
+            StabilityChecks.Run(root);
             InstalledProgramsChecks.Run(root);
             Console.WriteLine("PASS: copied Windows shortcut preserves target/arguments/working directory; deletion-safe launcher; stable dedup; settings/program rollback; corrupt/null JSON rejection; platform numeric ordering; recent five history and tray dispatch; repository preflight/progress/patterns/retry/cancellation");
             return 0;

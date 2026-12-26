@@ -103,8 +103,18 @@ public sealed class AppState
         var staged = Clone(Settings);
         var saved = Clone(item);
         var source = Path.GetFullPath(item.Path);
-        var existing = staged.Programs.FirstOrDefault(p => p.Id == saved.Id)
-            ?? staged.Programs.FirstOrDefault(p => SamePath(p.Path, source) || (p.SourcePath.Length > 0 && SamePath(p.SourcePath, source)));
+        var existing = staged.Programs.FirstOrDefault(p => p.Id == saved.Id);
+        if (existing is null)
+        {
+            existing = staged.Programs.FirstOrDefault(p => SamePath(p.Path, source) || (p.SourcePath.Length > 0 && SamePath(p.SourcePath, source)));
+            // Registering a file that is already registered edits that entry. A caller that knows nothing about the distributed app
+            // ("+ 프로그램 등록", a dropped file) must not cut the entry off from it.
+            if (existing is not null && saved.CatalogId.Length == 0)
+            {
+                saved.CatalogId = existing.CatalogId; saved.HostFingerprint = existing.HostFingerprint;
+                saved.InstalledPlatform = existing.InstalledPlatform; saved.InstallationKey = existing.InstallationKey;
+            }
+        }
         if (existing is not null) saved.Id = existing.Id;
         saved.Path = source;
         string? ownedShortcut = null;

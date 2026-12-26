@@ -16,6 +16,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
+    # A normal run takes about five minutes. Without a limit, a check that waits on a window would hold the runner for six hours.
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
@@ -54,6 +56,7 @@ jobs:
         run: ./tools/build.ps1
       - name: TEMPORARY probe
         shell: pwsh
+        timeout-minutes: 6
         run: |
           & tests\ProgramManager.DesktopChecks\bin\Release\net8.0-windows\ProgramManager.DesktopChecks.exe --probe
           & tests\ProgramManager.DesktopChecks\bin\Release\net48\ProgramManager.DesktopChecks.exe --probe
@@ -89,6 +92,7 @@ jobs:
        (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main'))
     needs: windows
     runs-on: windows-2022
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:

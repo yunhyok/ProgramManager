@@ -1,35 +1,17 @@
 // TEMPORARY: prints how this Windows machine behaves in situations that cannot be reproduced elsewhere.
 // Removed again before the branch is merged.
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
-using System.Reflection;
 using ProgramManager;
 using ProgramManager.Core;
 
 internal static class Probe
 {
-    private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
-
     public static void Run(string root)
     {
-        Step("runtime", () => System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription + ", ANSI code page " + System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage + ", SecurityProtocol=" + ServicePointManager.SecurityProtocol);
-        Step("close disposes a modeless form", () => { var form = new Form(); var handle = form.Handle; form.Close(); return "IsDisposed=" + form.IsDisposed; });
-        Step("main form closed then disposed again", () =>
-        {
-            var state = new AppState(Path.Combine(root, "probe-exit"));
-            state.Settings.ManagerAutoCheck = state.Settings.AppAutoCheck = false;
-            var form = new MainForm(state, true);
-            var handle = form.Handle;
-            typeof(MainForm).GetField("_quitting", Flags)!.SetValue(form, true);
-            form.Close();
-            var first = "IsDisposed after Close=" + form.IsDisposed;
-            try { form.Dispose(); return first + "; second Dispose: no exception"; }
-            catch (Exception ex) { return first + "; second Dispose threw " + ex.GetType().Name + ": " + ex.Message; }
-        });
-        Step("production viewer, ASCII folder", () => Viewer(Document(root, "ascii folder"), null));
-        Step("production viewer, Hangul folder", () => Viewer(Document(root, "한글 폴더"), null));
-        Step("plain browser, Hangul folder, Navigate(AbsoluteUri string)", () => Viewer(Document(root, "한글 폴더 2"), false));
-        Step("plain browser, Hangul folder, Navigate(Uri)", () => Viewer(Document(root, "한글 폴더 3"), true));
+        new Thread(() => { Thread.Sleep(150000); Console.WriteLine("PROBE watchdog: still running after 150 s, stopping"); Environment.Exit(3); }) { IsBackground = true }.Start();
+        Step("runtime", () => System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription + ", OS " + Environment.OSVersion.Version + ", ANSI code page " + System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage + ", SecurityProtocol=" + ServicePointManager.SecurityProtocol);
         Step("tcp", () =>
         {
             var listener = new TcpListener(IPAddress.IPv6Any, 0);
@@ -54,13 +36,26 @@ internal static class Probe
             }
             finally { listener.Stop(); }
         });
+        Step("explicit TLS 1.2 to api.github.com", () =>
+        {
+            var before = ServicePointManager.SecurityProtocol;
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("ProgramManager-probe/1");
+                using var response = Task.Run(() => http.GetAsync("https://api.github.com/zen")).GetAwaiter().GetResult();
+                return "SecurityProtocol=" + ServicePointManager.SecurityProtocol + ", HTTP " + (int)response.StatusCode;
+            }
+            finally { ServicePointManager.SecurityProtocol = before; }
+        });
         Step("installer cache icons", () =>
         {
             var inventory = InstalledPrograms.Read();
             var cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Installer") + Path.DirectorySeparatorChar;
             var icons = inventory.Entries.Select(e => (Entry: e, Icon: InstalledPrograms.IconPath(e.Icon))).Where(x => x.Icon.StartsWith(cache, StringComparison.OrdinalIgnoreCase)).ToList();
             var extensions = string.Join(", ", icons.GroupBy(x => Path.GetExtension(x.Icon).ToLowerInvariant()).Select(g => (g.Key.Length == 0 ? "(none)" : g.Key) + "=" + g.Count()));
-            var examples = string.Join(" ; ", icons.Take(6).Select(x => x.Entry.Name + " => " + x.Icon + (File.Exists(x.Icon) ? "" : " (missing)")));
+            var examples = string.Join(" ; ", icons.Take(8).Select(x => x.Entry.Name + " => " + x.Icon + (File.Exists(x.Icon) ? "" : " (missing)")));
             int resolved = 0, fromCache = 0, shortcutToCache = 0; var taken = new List<string>();
             foreach (var entry in inventory.Entries)
             {
@@ -71,58 +66,10 @@ internal static class Probe
                 var target = InstalledPrograms.Executable(program.Path);
                 if (!target.StartsWith(cache, StringComparison.OrdinalIgnoreCase)) continue;
                 if (Path.GetExtension(program.Path).Equals(".lnk", StringComparison.OrdinalIgnoreCase)) shortcutToCache++;
-                else { fromCache++; if (taken.Count < 6) taken.Add(entry.Name + " => " + program.Path); }
+                else { fromCache++; if (taken.Count < 8) taken.Add(entry.Name + " => " + program.Path); }
             }
             return $"records={inventory.Entries.Count}, shortcuts={inventory.Shortcuts.Count}, icons in cache={icons.Count} [{extensions}], resolved={resolved}, program taken from cache={fromCache}, shortcuts resolving into cache={shortcutToCache}\n   icon examples: {examples}\n   taken: {string.Join(" ; ", taken)}";
         });
-    }
-
-    private static string Document(string root, string folder)
-    {
-        var directory = Path.Combine(root, folder);
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "probe.html");
-        File.WriteAllText(path, "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>probe</title></head><body><h1 id=\"top\">probe</h1><table><tr><td>cell</td></tr></table><p id=\"end\">end</p></body></html>");
-        return path;
-    }
-
-    // production == null: Dialogs.ShowHtml; otherwise a bare WebBrowser navigated with the Uri overload (true) or the escaped string (false).
-    private static string Viewer(string path, bool? uri)
-    {
-        var result = "not inspected";
-        using var owner = new Form();
-        using var timer = new System.Windows.Forms.Timer { Interval = 50 };
-        var deadline = DateTime.UtcNow.AddSeconds(12);
-        timer.Tick += (_, _) =>
-        {
-            var dialog = Application.OpenForms.Cast<Form>().LastOrDefault(f => f.Modal);
-            if (dialog is null) return;
-            try
-            {
-                var browser = dialog.Controls.OfType<WebBrowser>().Single();
-                var tables = browser.Document?.GetElementsByTagName("table").Count ?? -1;
-                if ((browser.ReadyState != WebBrowserReadyState.Complete || tables <= 0) && DateTime.UtcNow < deadline) return;
-                timer.Stop();
-                result = $"ReadyState={browser.ReadyState}, tables={tables}, title={browser.DocumentTitle}, url={browser.Url}";
-            }
-            catch (Exception ex) { timer.Stop(); result = "inspection failed: " + ex.GetType().Name + ": " + ex.Message; }
-            dialog.Close();
-        };
-        timer.Start();
-        if (uri is null) Dialogs.ShowHtml(owner, path, "end");
-        else
-        {
-            using var form = new Form { ClientSize = new Size(600, 400) };
-            var browser = new WebBrowser { Dock = DockStyle.Fill, ScriptErrorsSuppressed = true };
-            var navigating = new List<string>();
-            browser.Navigating += (_, e) => navigating.Add(e.Url?.ToString() ?? "(null)");
-            form.Controls.Add(browser);
-            form.Shown += (_, _) => { if (uri.Value) browser.Navigate(new Uri(path)); else browser.Navigate(new Uri(path).AbsoluteUri); };
-            form.ShowDialog(owner);
-            result += ", navigating=[" + string.Join(" , ", navigating) + "]";
-        }
-        timer.Stop();
-        return result;
     }
 
     private static void Step(string name, Func<string> probe)

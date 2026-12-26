@@ -42,7 +42,7 @@ internal sealed class MainForm : Form
     private readonly TabPage _hostPage;
     private string _catalogWarning = "";
     private CancellationTokenSource? _operation;
-    private bool _busy, _quitting, _settingsOpen;
+    private bool _busy, _quitting, _settingsOpen, _disposed;
 
     public MainForm(AppState state, bool startInTray)
     {
@@ -542,8 +542,16 @@ internal sealed class MainForm : Form
         _status.Text = $"GitHub 동기화 {p.Completed}/{p.Total}개 처리" + (p.Repository.Length > 0 ? " · " + p.Repository + " 확인 완료" : "");
     });
 
+    // A repository renamed on GitHub answers under its new name, and what is published for it is stored under that name.
+    private void FollowRenamedRepositories(GitHubSyncResult result)
+    {
+        var next = AppState.Clone(_state.Settings);
+        if (result.FollowRenames(next.GitHubRepositories)) _state.CommitSettings(next);
+    }
+
     private void FinishGitHubSync(GitHubSyncResult result)
     {
+        FollowRenamedRepositories(result);
         _published = result.Catalog;
         LoadCatalogs(); Render();
         _progress.Style = ProgressBarStyle.Continuous; _progress.Value = 100;
@@ -939,7 +947,16 @@ internal sealed class MainForm : Form
                     await ConfigureGitHubAsync(token).ConfigureAwait(false);
                 var result = await _state.Store.RefreshGitHubAsync(repositories, token).ConfigureAwait(false);
                 var failed = result.Checks.Count(c => c.App is null);
-                try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { if (!IsDisposed) { LoadCatalogs(); Render(); } })); }
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed) return;
+                        // Saving the new name can wait for the next check; the list is shown either way.
+                        try { FollowRenamedRepositories(result); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                        LoadCatalogs(); Render();
+                    }));
+                }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
                 return failed == 0 ? "" : $"GitHub 확인 실패 {failed}개 · 해당 앱은 이전 배포 정보를 유지했습니다. 호스트에서 GitHub 설정을 확인하세요.";
             }
@@ -1003,8 +1020,10 @@ internal sealed class MainForm : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        // Closing the window disposes it, and Program.Main disposes it once more when the message loop returns.
+        if (disposing && !_disposed)
         {
+            _disposed = true;
             _operation?.Cancel();
             _hostPage.Dispose();
             _managerTimer.Dispose();
