@@ -1,6 +1,8 @@
-# Program Manager 0.6.0
+# Program Manager 0.6.1
 
-설치한 프로그램의 자동 등록을 개선했습니다. 설치 프로그램이 실행되는 동안 Windows 설치 기록에 새로 쓰인 항목을 찾아 실행 경로와 버전을 등록합니다. 설치 기록의 이름이 `앱 이름 버전 1.2.3`처럼 버전 단어를 포함하거나(Inno Setup 6 기본값) 저장소 이름과 제품 이름이 달라도 등록됩니다. 설치 기록의 버전이 배포 버전과 다르게 적힌 프로그램은 설치를 완료한 배포 버전으로 기록합니다. 이렇게 기록한 버전과 직접 입력한 버전은 **설치 정보 새로고침**이 덮어쓰지 않으며, Windows가 보고하는 버전이 바뀌면 그 값으로 바꿉니다. 자동으로 정하지 못할 때는 확인 화면에 찾은 실행 파일이나 설치 폴더를 미리 채우고, 설치 중에 쓰인 기록을 찾았다면 배포 버전도 채웁니다. 자세한 동작은 아래 **설치된 앱 자동 등록과 업데이트 알림**과 [0.6.0 검증 기록](docs/verification-0.6.0.md)에 있습니다.
+0.6.1은 0.6.0의 자동 등록 개선을 관리자 권한으로 모든 사용자용으로 설치하는 프로그램에서도 실제 설치로 확인한 판입니다. Inno Setup은 따로 지정하지 않으면 이 방식으로 설치하고, 이때 Windows 설치 기록은 `HKEY_LOCAL_MACHINE`에 남습니다. 0.6.0의 실설치 검사는 현재 사용자용 설치만 다뤘습니다. 프로그램의 동작은 GitHub에서 이름이 바뀐 저장소의 새 이름을 저장하지 못해도 동기화 결과를 표시하는 것 외에는 0.6.0과 같습니다. 확인 내용은 [0.6.1 검증 기록](docs/verification-0.6.1.md)에 있습니다.
+
+0.6.0에서는 설치한 프로그램의 자동 등록을 개선했습니다. 설치 프로그램이 실행되는 동안 Windows 설치 기록에 새로 쓰인 항목을 찾아 실행 경로와 버전을 등록합니다. 설치 기록의 이름이 `앱 이름 버전 1.2.3`처럼 버전 단어를 포함하거나(Inno Setup 6 기본값) 저장소 이름과 제품 이름이 달라도 등록됩니다. 설치 기록의 버전이 배포 버전과 다르게 적힌 프로그램은 설치를 완료한 배포 버전으로 기록합니다. 이렇게 기록한 버전과 직접 입력한 버전은 **설치 정보 새로고침**이 덮어쓰지 않으며, Windows가 보고하는 버전이 바뀌면 그 값으로 바꿉니다. 자동으로 정하지 못할 때는 확인 화면에 찾은 실행 파일이나 설치 폴더를 미리 채우고, 설치 중에 쓰인 기록을 찾았다면 배포 버전도 채웁니다. 자세한 동작은 아래 **설치된 앱 자동 등록과 업데이트 알림**과 [0.6.0 검증 기록](docs/verification-0.6.0.md)에 있습니다.
 
 0.6.0에서 함께 고친 오류입니다. 트레이의 **종료**나 자체 업데이트 설치로 프로그램이 끝날 때 뜨던 `프로그램을 시작하지 못했습니다` 오류 창, 데이터·설치 폴더 경로에 한글이 있으면 빈 화면으로 열리던 도움말과 프로그램 설명 창, 계정에 `.github` 같은 저장소가 있으면 열리지 않던 **저장소 선택**, 쓸 수 없는 토큰이 저장돼 있으면 시작되지 않던 호스트, GitHub에서 이름을 바꾼 뒤 확인 실패 한 번으로 배포 목록에서 빠지던 저장소, 등록된 실행 파일을 다시 등록하면 끊기던 배포 앱 연결, Windows 7용 클라이언트의 IPv6 전용 호스트 연결을 수정했습니다. 원인과 확인 방법은 [0.6.0 검증 기록](docs/verification-0.6.0.md)에 있습니다.
 
@@ -84,8 +86,8 @@ Windows 선택 목록·검색창·버튼의 높이와 정렬 기준을 통일했
 
 | 컴퓨터 | 설치 파일 | 런타임 |
 | --- | --- | --- |
-| Windows 10/11 64비트 | `ProgramManager-Setup-0.6.0.exe` | .NET 8 포함 |
-| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.6.0-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
+| Windows 10/11 64비트 | `ProgramManager-Setup-0.6.1.exe` | .NET 8 포함 |
+| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.6.1-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
 
 모든 사용자용 기본 설치 위치는 Windows의 `Program Files\Program Manager`입니다. 현재 사용자용은 `%LOCALAPPDATA%\Programs\Program Manager`입니다. 설치 화면의 **찾아보기**에서 드라이브나 폴더를 바꿀 수 있습니다. 재설치할 때는 기존 경로가 먼저 표시됩니다.
 
@@ -189,9 +191,9 @@ Windows, .NET SDK 8, Inno Setup 6.3 이상 6.x가 필요합니다. .NET Framewor
 | Windows 7용 실행 파일 및 의존 파일 | `artifacts/publish/win7/` |
 | 두 설치 파일 및 `SHA256SUMS.txt` | `artifacts/installers/` |
 
-`.github/workflows/build.yml`은 Windows 빌드·검사 후 두 설치 파일과 `SHA256SUMS.txt`를 버전별 Actions 아티팩트로 보관합니다. 공개 저장소 `yunhyok/ProgramManager`에 프로젝트 버전과 일치하는 `v` 태그를 push하면, 성공한 빌드의 세 파일만 GitHub Release로 게시합니다. 게시 전 원격 태그의 커밋과 설치 파일 해시를 확인합니다. 태그를 직접 push하지 않을 때는 Actions에서 `main`을 대상으로 **publish_release**를 켜고 수동 실행합니다. 빌드와 검사를 통과한 `main` 커밋에 `v<버전>` 태그와 Release를 함께 만들며, 같은 버전의 태그가 이미 있거나 실행 중에 `main`이 바뀌면 게시하지 않습니다. 일반 브랜치 push·Pull Request와 옵션을 켜지 않은 수동 실행은 Release를 게시하지 않습니다.
+`.github/workflows/build.yml`은 Windows 빌드·검사 후 두 설치 파일과 `SHA256SUMS.txt`를 버전별 Actions 아티팩트로 보관합니다. 공개 저장소 `yunhyok/ProgramManager`에 프로젝트 버전과 일치하는 `v` 태그를 push하면, 성공한 빌드의 세 파일만 GitHub Release로 게시합니다. 게시 전 원격 태그의 커밋과 설치 파일 해시를 확인합니다. 태그를 직접 push하지 않을 때는 Actions에서 `main`을 대상으로 **publish_release**를 켜고 수동 실행합니다. 빌드와 검사를 통과한 `main` 커밋에 `v<버전>` 태그와 Release를 함께 만들며, 같은 버전의 태그가 이미 있거나 실행 중에 `main`이 바뀌면 게시하지 않습니다. 일반 브랜치 push·Pull Request와 옵션을 켜지 않은 수동 실행은 Release를 게시하지 않습니다. Release 본문은 `docs/release-notes/<버전>.md`를 그대로 쓰므로, 버전을 올릴 때 이 파일을 함께 작성합니다. 파일이 없으면 GitHub이 만든 변경 목록을 씁니다.
 
-설치 감지는 워크플로에서 샘플 Inno Setup 설치 파일을 실제로 설치·업데이트·제거하며 확인합니다(`scripts/test-install-detection.ps1`). 이 검사는 실행하는 PC의 설치 기록을 바꾸므로 CI에서만 실행하고 `tools/build.ps1`에는 포함하지 않습니다. `tools/build.ps1`의 검사는 기존 프로그램 파일을 읽기만 합니다.
+설치 감지는 워크플로에서 샘플 Inno Setup 설치 파일을 실제로 설치·업데이트·제거하며 확인합니다(`scripts/test-install-detection.ps1`). 현재 사용자용 설치와, 관리자 권한이 필요한 모든 사용자용 설치의 32비트·64비트 방식을 각각 확인합니다. 이 검사는 실행하는 PC의 설치 기록을 바꾸므로 CI에서만 실행하고 `tools/build.ps1`에는 포함하지 않습니다. `tools/build.ps1`의 검사는 기존 프로그램 파일을 읽기만 합니다.
 
 자체 업데이트의 확인 범위는 [0.3.0 검증 기록](docs/verification-0.3.0.md)을 참고하세요. 이전 결과는 [0.2.2 저장소 검사·동기화](docs/verification-0.2.2.md), [0.2.1 최근 실행 메뉴](docs/verification-0.2.1.md), [0.2.0 GitHub 배포](docs/verification-0.2.0.md), [0.1.1 UI](docs/verification-0.1.1.md), [0.1.0 배포](docs/verification.md)에 있습니다. Windows 7 실기기와 두 번째 물리 PC에서의 설치·통신은 별도 확인이 필요합니다. 최신 Windows에서 `net48`을 실행한 결과만으로 Windows 7 호환성을 확정하지 않습니다.
 

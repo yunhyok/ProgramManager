@@ -83,6 +83,11 @@ internal static class InstallDetectionChecks
             Assert(detection.Fresh && detection.Program != null && detection.Reason.Length == 0, "the record written by setup is found: " + detection.Reason);
             var found = detection.Program!;
             Assert(found.InstallationKey == recordKey && found.InstalledVersion == "1.4.0" && InstalledPrograms.Executable(found.Path).Equals(program, StringComparison.OrdinalIgnoreCase), "path, record and reported version are detected: " + found.Path);
+            // The record names no program file yet, so the program is reached through the Start Menu shortcut setup created:
+            // the user's own menu for a per-user setup, the menu shared by all users otherwise.
+            var menu = Environment.GetFolderPath(scenario.AllUsers ? Environment.SpecialFolder.CommonPrograms : Environment.SpecialFolder.Programs);
+            Console.WriteLine("registered path: " + found.Path);
+            Assert(found.Path.Equals(Path.Combine(menu, "Fixture Tool Suite.lnk"), StringComparison.OrdinalIgnoreCase), "the program is registered through the shortcut setup created: " + found.Path);
             Assert(InstalledPrograms.ConfirmedVersion(detection, app.Releases[0], 0) == "2.0.0", "the completed setup confirms the release version");
             Assert(inventory.Detect(app, null, WithoutNames(evidence)).Program is null, "without the name from the setup file this record is not tied to the app");
             Assert(inventory.Find(app, null, out _) is null, "without a setup run the differently named product is not assumed to be the app");
