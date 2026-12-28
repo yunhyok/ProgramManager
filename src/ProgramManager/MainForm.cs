@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using ProgramManager.Core;
 
@@ -679,7 +680,7 @@ internal sealed class MainForm : Form
         var old = _state.FindInstalled(selected.Id, _fingerprint);
         if (Version.TryParse(old?.InstalledVersion, out _) && Platforms.Numeric(old!.InstalledVersion) > Platforms.Numeric(release.Version))
         { _status.Text = "현재 설치 버전이 더 높습니다. 자동 다운그레이드는 진행하지 않습니다."; return; }
-        if (MessageBox.Show(this, $"{selected.Name} {release.Version}\n{Platforms.Label(release.Platform)} · {release.Size / 1048576d:N1} MB\n\n{release.Notes}\n\n다운로드 후 설치 프로그램을 실행할까요?", "설치 / 업데이트 · " + Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+        if (MessageBox.Show(this, $"{selected.Name} {release.Version}\n{Platforms.Label(release.Platform)} · {release.Size / 1048576d:N1} MB\n\n{release.Notes}\n\n다운로드 후 관리자 권한으로 설치 프로그램을 실행할까요?", "설치 / 업데이트 · " + Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
         await RunAsync("호스트에서 설치 파일 준비 / 다운로드 중…", async token =>
         {
             var info = ActivePairing ?? throw new InvalidOperationException("호스트 연결이 필요합니다.");
@@ -697,11 +698,8 @@ internal sealed class MainForm : Form
             _cancel.Visible = false;
             // Taken right before setup starts, so the uninstall records it writes stand out from everything already there.
             var evidence = await Task.Run(() => InstalledPrograms.Read().Evidence(verifiedRelease, package));
-            _status.Text = "설치 프로그램 진행 중 · 설치 창에서 완료해 주세요.";
-            var start = Path.GetExtension(package).Equals(".msi", StringComparison.OrdinalIgnoreCase)
-                ? new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe"), "/i \"" + package + "\"") { UseShellExecute = true }
-                : new ProcessStartInfo(package) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(package)! };
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("설치 프로그램을 시작하지 못했습니다.");
+            _status.Text = "설치 프로그램 진행 중 · 관리자 권한 허용 후 설치 창에서 완료해 주세요.";
+            using var process = StartInstaller(package);
             await Task.Run(() => process.WaitForExit());
             int exit = process.ExitCode;
             if (exit != 0 && exit != 3010) throw new InvalidOperationException($"설치 프로그램이 완료되지 않았습니다 (종료 코드 {exit}). 기존 설치 버전 기록을 유지합니다.");
@@ -766,6 +764,40 @@ internal sealed class MainForm : Form
             }
             finally { try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
         });
+    }
+
+    internal static ProcessStartInfo InstallerStartInfo(string package)
+    {
+        if (string.IsNullOrWhiteSpace(package) || package.Any(c => char.IsControl(c) || c == '"')
+            || !(package.Length >= 3 && char.IsLetter(package[0]) && package[1] == ':' && (package[2] == '\\' || package[2] == '/')
+                || package.StartsWith(@"\\", StringComparison.Ordinal)))
+            throw new ArgumentException("설치 파일 경로가 올바르지 않습니다.", nameof(package));
+        var full = Path.GetFullPath(package);
+        var directory = Path.GetDirectoryName(full) ?? throw new ArgumentException("설치 파일 폴더를 확인할 수 없습니다.", nameof(package));
+        var extension = Path.GetExtension(full);
+        if (extension.Equals(".msi", StringComparison.OrdinalIgnoreCase))
+            return new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe"), "/i \"" + full + "\"")
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = directory
+            };
+        if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("EXE 또는 MSI 설치 파일만 실행할 수 있습니다.", nameof(package));
+        return new ProcessStartInfo(full)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+            WorkingDirectory = directory
+        };
+    }
+
+    internal static Process StartInstaller(string package, Func<ProcessStartInfo, Process?>? starter = null)
+    {
+        var start = InstallerStartInfo(package);
+        try { return (starter != null ? starter(start) : Process.Start(start)) ?? throw new InvalidOperationException("설치 프로그램을 시작하지 못했습니다."); }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        { throw new InvalidOperationException("관리자 권한 실행이 취소되어 설치를 시작하지 않았습니다. 기존 설치 버전 기록을 유지합니다.", ex); }
     }
 
     internal static bool SameInstaller(CatalogApp selected, AppRelease release, CatalogApp current, AppRelease candidate) =>

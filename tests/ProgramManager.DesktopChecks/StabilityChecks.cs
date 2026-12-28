@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Reflection;
 using ProgramManager;
 using ProgramManager.Core;
@@ -10,7 +12,8 @@ internal static class StabilityChecks
         Exit(root);
         SavedToken();
         RegisterAgain(root);
-        Console.WriteLine("PASS: exit after the window closes; unusable saved GitHub token is a sign-in problem; registering a registered file again keeps its distributed-app link");
+        InstallerElevation(root);
+        Console.WriteLine("PASS: exit after the window closes; unusable saved GitHub token is a sign-in problem; registering a registered file again keeps its distributed-app link; catalog installers request administrator elevation");
     }
 
     // Program.Main holds the window in a using statement, so it is disposed again after closing has already disposed it.
@@ -62,6 +65,49 @@ internal static class StabilityChecks
         Assert(again.CatalogId == "sample-tool" && again.HostFingerprint == linked.HostFingerprint && again.InstalledPlatform == "win10-x64" && again.InstallationKey == linked.InstallationKey, "the entry keeps its link to the distributed app");
         var moved = state.SaveProgram(new LocalProgram { Id = linked.Id, Name = "My name for it", Path = path, InstalledVersion = "1.1" });
         Assert(moved.CatalogId.Length == 0 && moved.InstallationKey.Length == 0, "an edit of the entry itself still decides these fields");
+    }
+
+    private static void InstallerElevation(string root)
+    {
+        var folder = Path.Combine(root, "installer 한글 & spaces");
+        var exe = Path.Combine(folder, "sample-1.0.0-win10-x64-AABBCCDDEEFF.exe");
+        var msi = Path.Combine(folder, "sample-1.0.0-win10-x64-AABBCCDDEEFF.msi");
+        var exeStart = MainForm.InstallerStartInfo(exe);
+        Assert(exeStart.FileName == exe && exeStart.Arguments == "" && exeStart.UseShellExecute && exeStart.Verb == "runas" && exeStart.WorkingDirectory == folder,
+            "EXE catalog installer launches through shell with runas elevation");
+        var msiStart = MainForm.InstallerStartInfo(msi);
+        var msiexec = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe");
+        Assert(msiStart.FileName.Equals(msiexec, StringComparison.OrdinalIgnoreCase) && msiStart.Arguments == "/i \"" + msi + "\"" && msiStart.UseShellExecute && msiStart.Verb == "runas" && msiStart.WorkingDirectory == folder,
+            "MSI catalog installer launches msiexec through shell with runas elevation");
+
+        foreach (var invalid in new[] { "", "relative.exe", "C:relative.exe", Path.Combine(folder, "archive.zip"), Path.Combine(folder, "script.bat"), exe + "\" /s", exe + "\r\n" })
+        {
+            var rejected = false;
+            try { MainForm.InstallerStartInfo(invalid); }
+            catch (ArgumentException) { rejected = true; }
+            Assert(rejected, "invalid installer path rejected: " + invalid);
+        }
+
+        ProcessStartInfo? captured = null;
+        using var current = Process.GetCurrentProcess();
+        var started = MainForm.StartInstaller(exe, info => { captured = info; return current; });
+        Assert(ReferenceEquals(started, current) && captured != null && captured.Verb == "runas" && captured.UseShellExecute,
+            "StartInstaller forwards the elevated start info");
+
+        var uacCancelled = false;
+        try { MainForm.StartInstaller(exe, _ => throw new Win32Exception(1223)); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("관리자 권한") && ex.InnerException is Win32Exception inner && inner.NativeErrorCode == 1223) { uacCancelled = true; }
+        Assert(uacCancelled, "UAC cancellation (ERROR_CANCELLED) translates to a clear Korean message");
+
+        var otherWin32Preserved = false;
+        try { MainForm.StartInstaller(exe, _ => throw new Win32Exception(2)); }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 2) { otherWin32Preserved = true; }
+        Assert(otherWin32Preserved, "other Win32 launch errors are not masked as UAC cancellation");
+
+        var nullRejected = false;
+        try { MainForm.StartInstaller(exe, _ => null); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("시작하지 못했습니다")) { nullRejected = true; }
+        Assert(nullRejected, "null Process.Start result throws an explicit error");
     }
 
     private static void Assert(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

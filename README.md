@@ -1,4 +1,6 @@
-# Program Manager 0.6.1
+# Program Manager 0.6.2
+
+0.6.2에서는 배포 카탈로그에서 EXE·MSI 설치 파일을 실행할 때 항상 관리자 권한 상승(`runas`)으로 실행합니다. 다운로드한 설치 파일의 이름이나 매니페스트 때문에 Windows 10에서 일반 사용자 권한으로 실행되어 설치 폴더를 생성하지 못하던 문제를 해결합니다. 권한 상승 창에서 취소한 경우에도 기존 설치 버전 기록을 유지하고 취소 사유를 안내합니다. 확인 내용은 [0.6.2 검증 기록](docs/verification-0.6.2.md)에 있습니다.
 
 0.6.1은 0.6.0의 자동 등록 개선을 관리자 권한으로 모든 사용자용으로 설치하는 프로그램에서도 실제 설치로 확인한 판입니다. Inno Setup은 따로 지정하지 않으면 이 방식으로 설치하고, 이때 Windows 설치 기록은 `HKEY_LOCAL_MACHINE`에 남습니다. 0.6.0의 실설치 검사는 현재 사용자용 설치만 다뤘습니다. 프로그램의 동작은 GitHub에서 이름이 바뀐 저장소의 새 이름을 저장하지 못해도 동기화 결과를 표시하는 것 외에는 0.6.0과 같습니다. 확인 내용은 [0.6.1 검증 기록](docs/verification-0.6.1.md)에 있습니다.
 
@@ -86,8 +88,8 @@ Windows 선택 목록·검색창·버튼의 높이와 정렬 기준을 통일했
 
 | 컴퓨터 | 설치 파일 | 런타임 |
 | --- | --- | --- |
-| Windows 10/11 64비트 | `ProgramManager-Setup-0.6.1.exe` | .NET 8 포함 |
-| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.6.1-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
+| Windows 10/11 64비트 | `ProgramManager-Setup-0.6.2.exe` | .NET 8 포함 |
+| Windows 7 SP1 / 8 계열 | `ProgramManager-Setup-0.6.2-win7.exe` | .NET Framework 4.8 사전 설치 필요 |
 
 모든 사용자용 기본 설치 위치는 Windows의 `Program Files\Program Manager`입니다. 현재 사용자용은 `%LOCALAPPDATA%\Programs\Program Manager`입니다. 설치 화면의 **찾아보기**에서 드라이브나 폴더를 바꿀 수 있습니다. 재설치할 때는 기존 경로가 먼저 표시됩니다.
 

@@ -139,7 +139,9 @@ internal static class InstallDetectionChecks
 
     private static void Setup(string file, string arguments)
     {
-        using var process = Process.Start(new ProcessStartInfo(file, arguments) { UseShellExecute = false }) ?? throw new InvalidOperationException("Cannot start " + file);
+        var start = MainForm.InstallerStartInfo(file);
+        start.Arguments = arguments;
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Cannot start " + file);
         if (!process.WaitForExit(180000)) { process.Kill(); throw new InvalidOperationException("Timed out: " + file); }
         Assert(process.ExitCode == 0, Path.GetFileName(file) + " exit code " + process.ExitCode);
     }
@@ -149,7 +151,11 @@ internal static class InstallDetectionChecks
         var uninstaller = Installed(scenario)?.Trim('"');
         if (uninstaller is null || !File.Exists(uninstaller)) return;
         var folder = Path.GetDirectoryName(uninstaller)!;
-        Setup(uninstaller, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART");
+        using (var process = Process.Start(new ProcessStartInfo(uninstaller, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = false }) ?? throw new InvalidOperationException("Cannot start " + uninstaller))
+        {
+            if (!process.WaitForExit(180000)) { process.Kill(); throw new InvalidOperationException("Timed out: " + uninstaller); }
+            Assert(process.ExitCode == 0, Path.GetFileName(uninstaller) + " exit code " + process.ExitCode);
+        }
         // The uninstaller hands over to a copy of itself and can return before that copy has finished, so wait for
         // the record, the uninstaller and the folder to go before anything installs there again.
         for (var wait = 0; wait < 600 && (Installed(scenario) != null || File.Exists(uninstaller)); wait++) Thread.Sleep(100);
