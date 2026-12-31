@@ -72,36 +72,39 @@ internal static class DesktopCheckRunner
         }
     }
 
-    private static void CheckCatalogScrolling(MainForm form, TabControl tabs, BindingFlags flags)
+    private static void CheckCatalogScrolling(MainForm form, BindingFlags flags)
     {
-        var grid = (DataGridView)typeof(MainForm).GetField("_catalog", flags)!.GetValue(form)!;
-        var search = (TextBox)typeof(MainForm).GetField("_catalogSearch", flags)!.GetValue(form)!;
-        var apps = Enumerable.Range(1, 22).Select(i => new CatalogApp { Id = $"app-{i}", Name = $"App {i:00}" }).ToList();
+        var icons = (FlowLayoutPanel)typeof(MainForm).GetField("_icons", flags)!.GetValue(form)!;
+        var search = (TextBox)typeof(MainForm).GetField("_search", flags)!.GetValue(form)!;
+        var apps = Enumerable.Range(1, 60).Select(i => new CatalogApp { Id = $"app-{i}", Name = $"App {i:00}" }).ToList();
         typeof(MainForm).GetField("_remote", flags)!.SetValue(form, new Catalog { Apps = apps });
-        var bar = grid.Controls.OfType<VScrollBar>().Single();
-        // Check before any explicit layout, keyboard navigation or scrolling can repair the grid.
         foreach (var phase in new[] { "first open", "hidden refresh" })
         {
-            tabs.SelectedIndex = 0;
-            tabs.Enabled = false;
+            if (phase == "hidden refresh") form.Hide();
+            icons.Enabled = false;
             typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
-            tabs.Enabled = true;
-            tabs.SelectedIndex = 1;
+            icons.Enabled = true;
+            if (!form.Visible) form.Show();
             Application.DoEvents();
-            Assert(bar.Visible && bar.Enabled && bar.Maximum >= bar.LargeChange, phase + ": active catalog scrollbar");
+            Assert(icons.VerticalScroll.Visible && !icons.HorizontalScroll.Visible, phase + ": active icon scrollbar");
             if (SystemInformation.MouseWheelScrollLines != 0)
             {
-                var wheel = new MouseEventArgs(MouseButtons.None, 0, 10, grid.ColumnHeadersHeight + 1, -120);
-                typeof(DataGridView).GetMethod("OnMouseWheel", flags)!.Invoke(grid, new object[] { wheel });
-                Assert(grid.FirstDisplayedScrollingRowIndex > 0, phase + ": first mouse wheel scrolls the catalog");
+                var wheel = new MouseEventArgs(MouseButtons.None, 0, 10, 10, -120);
+                typeof(FlowLayoutPanel).GetMethod("OnMouseWheel", flags)!.Invoke(icons, new object[] { wheel });
+                Assert(icons.AutoScrollPosition.Y < 0, phase + ": first mouse wheel scrolls the icons");
             }
             search.Text = "App 01";
-            Assert(grid.RowCount == 1 && !bar.Visible, "short search results hide the scrollbar");
+            Assert(icons.Controls.Count == 1 && !icons.VerticalScroll.Visible, "short search results hide the scrollbar");
             search.Clear();
-            Assert(bar.Visible && bar.Enabled, "clearing the search restores scrolling");
+            Assert(icons.VerticalScroll.Visible, "clearing the search restores scrolling");
+            var first = icons.Controls[0];
+            first.Focus();
+            typeof(ProgramTile).GetMethod("OnKeyDown", flags)!.Invoke(first, new object[] { new KeyEventArgs(Keys.End) });
+            Assert(icons.Controls[icons.Controls.Count - 1].TabStop && icons.AutoScrollPosition.Y < 0, "End focuses and scrolls to the last icon");
+            typeof(ProgramTile).GetMethod("OnKeyDown", flags)!.Invoke(icons.Controls[icons.Controls.Count - 1], new object[] { new KeyEventArgs(Keys.Home) });
+            Assert(first.TabStop, "Home restores the first icon");
         }
-        tabs.SelectedIndex = 0;
-        Console.WriteLine("PASS: catalog scrolling on first open, hidden refresh and filter reset");
+        Console.WriteLine("PASS: icon scrolling on first open, hidden refresh, keyboard and filter reset");
     }
 
     private static void CheckCatalogActions(string root)
@@ -110,35 +113,87 @@ internal static class DesktopCheckRunner
         state.Settings.ManagerAutoCheck = state.Settings.AppAutoCheck = false;
         using var form = new MainForm(state, false);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var tabs = (TabControl)typeof(MainForm).GetField("_tabs", flags)!.GetValue(form)!;
+        T Field<T>(string name) => (T)typeof(MainForm).GetField(name, flags)!.GetValue(form)!;
         var render = typeof(MainForm).GetMethod("Render", flags)!;
-        Assert(tabs.TabCount == 2 && tabs.TabPages.Cast<TabPage>().All(p => p.Text != "호스트 관리"), "client role hides the host tab and all its controls");
-        state.Settings.HostEnabled = true; render.Invoke(form, null);
-        Assert(tabs.TabCount == 3 && tabs.TabPages[2].Text == "호스트 관리", "host role restores host controls");
-        var searches = tabs.TabPages.Cast<TabPage>().Select(page => LayoutCheck.Descendants(page).OfType<TextBox>().Single(box => box.AccessibleName == page.Text + " 검색")).ToArray();
-        var grids = new[] { "_local", "_catalog", "_host" }.Select(name => (DataGridView)typeof(MainForm).GetField(name, flags)!.GetValue(form)!).ToArray();
-        state.Settings.Programs.Add(new LocalProgram { Name = "Local entry", Path = Environment.GetEnvironmentVariable("COMSPEC")! });
-        typeof(MainForm).GetField("_remote", flags)!.SetValue(form, new Catalog { Apps = [new CatalogApp { Id = "catalog", Name = "Catalog entry" }] });
+        var search = Field<TextBox>("_search");
+        var hostSearch = Field<TextBox>("_hostSearch");
+        var icons = Field<FlowLayoutPanel>("_icons");
+        var platform = Field<ComboBox>("_platform");
+        var install = Field<Button>("_primary");
+        var switchRole = Field<Button>("_switch");
+        var menu = Field<ContextMenuStrip>("_actions");
+        form.Show(); Application.DoEvents();
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (Field<bool>("_busy") && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
+        Assert(!Field<bool>("_busy") && !switchRole.Visible && !LayoutCheck.Descendants(form).Any(c => c is TabControl or DataGridView), "client has one icon surface, without tabs or host controls");
+        state.Settings.HostEnabled = true;
+        var local = new LocalProgram { Name = "Local entry", Path = Application.ExecutablePath, InstalledVersion = "1.0", InstalledPlatform = Platforms.Current };
+        var app = new CatalogApp { Id = "actions", Name = "Actions", Releases = [new AppRelease { Version = "2.0", Platform = Platforms.Current }] };
+        state.Settings.Programs.Add(local);
+        typeof(MainForm).GetField("_remote", flags)!.SetValue(form, new Catalog { Apps = [app] });
         typeof(MainForm).GetField("_published", flags)!.SetValue(form, new Catalog { Apps = [new CatalogApp { Id = "host", Name = "Host entry" }] });
         render.Invoke(form, null);
-        for (var index = 0; index < searches.Length; index++)
+        Assert(switchRole.Visible && icons.Controls.Count == 2 && install.Text == "실행", "local and available programs appear together");
+        void RightClick(ProgramTile tile)
         {
-            searches[index].Text = "missing";
-            Assert(grids[index].Rows.Count == 0 && grids.Where((_, other) => other != index).All(grid => grid.Rows.Count == 1), "each search filters only its own list");
-            searches[index].Text = new[] { "Local", "Catalog", "Host" }[index];
+            typeof(ProgramTile).GetMethod("OnMouseDown", flags)!.Invoke(tile, new object[] { new MouseEventArgs(MouseButtons.Right, 1, 10, 10, 0) });
+            menu.Show(tile, new Point(10, 10));
+            Application.DoEvents();
+            Assert(menu.Visible && tile.TabStop && Field<ProgramTile>("_selected") == tile, "context menu targets the clicked icon");
         }
-        tabs.SelectedIndex = 1; tabs.SelectedIndex = 0;
-        Assert(searches.Select(box => box.Text).SequenceEqual(new[] { "Local", "Catalog", "Host" }), "tab switches preserve independent search terms");
-        foreach (var box in searches) box.Clear();
-        tabs.SelectedIndex = 2;
-        state.Settings.HostEnabled = false; render.Invoke(form, null);
-        Assert(tabs.TabCount == 2 && tabs.SelectedIndex >= 0, "switching from the selected host tab leaves a usable client page");
-        var app = new CatalogApp { Id = "actions", Name = "Actions", Releases = [new AppRelease { Version = "2.0", Platform = Platforms.Current }] };
-        typeof(MainForm).GetField("_remote", flags)!.SetValue(form, new Catalog { Apps = [app] });
+        bool Available(string text) => menu.Items.Cast<ToolStripItem>().Any(i => i.Text == text && i.Enabled);
+        RightClick((ProgramTile)icons.Controls[1]);
+        Assert(Available("설치") && Available("기존 설치 연결") && !Available("프로그램 제거…") && !Available("실행"), "available icon has no destructive or launch action");
+        menu.Close();
+        RightClick((ProgramTile)icons.Controls[0]);
+        Assert(Available("실행") && Available("목록에서 제거") && Available("프로그램 제거…") && !Available("재설치"), "local-only entry separates launcher removal from uninstall");
+        menu.Close();
+        var fingerprint = new string('A', 64);
+        typeof(MainForm).GetField("_fingerprint", flags)!.SetValue(form, fingerprint);
+        local.CatalogId = app.Id; local.HostFingerprint = new string('B', 64);
         render.Invoke(form, null);
-        var install = LayoutCheck.Descendants(form).OfType<Button>().Single(b => b.Text == "설치 / 업데이트");
-        var platform = (ComboBox)typeof(MainForm).GetField("_platform", flags)!.GetValue(form)!;
-        var search = (TextBox)typeof(MainForm).GetField("_catalogSearch", flags)!.GetValue(form)!;
+        Assert(icons.Controls.Count == 2 && !icons.Controls.OfType<ProgramTile>().Any(c => c.HasUpdate), "a matching ID on another host stays separate");
+        local.HostFingerprint = fingerprint;
+        render.Invoke(form, null);
+        Assert(icons.Controls.Count == 1 && Field<ProgramTile>("_selected").HasUpdate && install.Text == "업데이트", "matching host and catalog ID produce one icon with an update badge");
+        RightClick((ProgramTile)icons.Controls[0]);
+        Assert(Available("업데이트") && Available("실행") && Available("프로그램 제거…"), "updates preserve launch and uninstall");
+        menu.Close();
+        local.InstalledVersion = "2.0";
+        render.Invoke(form, null);
+        RightClick((ProgramTile)icons.Controls[0]);
+        Assert(Available("재설치") && !Field<ProgramTile>("_selected").HasUpdate, "same-version install becomes reinstall");
+        var beforeCancel = JsonSerializer.Serialize(state.Settings);
+        using (ZipDownloadChecks.CancelDialog("재설치", 2))
+            menu.Items.Cast<ToolStripItem>().Single(i => i.Text == "재설치").PerformClick();
+        menu.Close();
+        RightClick((ProgramTile)icons.Controls[0]);
+        using (ZipDownloadChecks.CancelDialog("프로그램 제거", 7))
+        {
+            menu.Items.Cast<ToolStripItem>().Single(i => i.Text == "프로그램 제거…").PerformClick();
+            deadline = DateTime.UtcNow.AddSeconds(20);
+            while (Field<bool>("_busy") && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
+        }
+        Assert(!Field<bool>("_busy") && Field<ToolStripStatusLabel>("_status").Text == "프로그램 제거를 취소했습니다." && JsonSerializer.Serialize(state.Settings) == beforeCancel, "cancelling reinstall and removal leaves registrations and recent history intact");
+        menu.Close();
+        local.InstalledVersion = "3.0";
+        render.Invoke(form, null);
+        RightClick((ProgramTile)icons.Controls[0]);
+        Assert(!Available("재설치"), "reinstall cannot downgrade");
+        menu.Close();
+        search.Text = "Actions";
+        Assert(icons.Controls.Count == 1 && icons.Controls[0].Text == "Local entry", "catalog name finds the linked local alias");
+        switchRole.PerformClick();
+        Assert(hostSearch.Visible && icons.Controls.Count == 1 && icons.Controls[0].Text == "Host entry", "host view shows published programs");
+        hostSearch.Text = "Host";
+        switchRole.PerformClick();
+        Assert(search.Text == "Actions" && hostSearch.Text == "Host", "host and library searches are independent");
+        switchRole.PerformClick();
+        state.Settings.HostEnabled = false;
+        state.Settings.Programs.Clear();
+        render.Invoke(form, null);
+        Assert(!switchRole.Visible && search.Visible && install.Text == "설치", "leaving host role restores the client surface");
+        search.Clear();
         var run = typeof(MainForm).GetMethod("RunAsync", flags)!;
         foreach (var fail in new[] { false, true })
         {
@@ -178,10 +233,14 @@ internal static class DesktopCheckRunner
         foreach (var sample in samples)
         {
             var file = Path.Combine(root, sample.Item1 + ".exe");
-            File.WriteAllBytes(file, new byte[] { 0x4d, 0x5a });
+            // The first fixture has a real executable icon. The others exercise the initials fallback.
+            if (sample.Item1 == "intra-drop") File.Copy(Application.ExecutablePath, file);
+            else File.WriteAllBytes(file, new byte[] { 0x4d, 0x5a });
             localSettings.Programs.Add(new LocalProgram { Name = sample.Item2, Path = file, InstalledVersion = sample.Item3, CatalogId = sample.Item1, HostFingerprint = new string('A', 64), InstalledPlatform = Platforms.Current });
             sampleCatalog.Apps.Add(new CatalogApp { Id = sample.Item1, Name = sample.Item2, Description = sample.Item5, Releases = [new AppRelease { Version = sample.Item4, Platform = Platforms.Modern, Notes = "실행 안정성 개선 및 사용자 편의 기능 업데이트\r\n변경 내역을 확인한 뒤 설치할 수 있습니다.", FileName = "setup.exe", Size = 64000000, Sha256 = new string('B', 64), PublishedUtc = DateTimeOffset.UtcNow }, new AppRelease { Version = sample.Item3, Platform = Platforms.Legacy, Notes = "Windows 7용 호환 설치 파일", FileName = "setup-win7.exe", Size = 41000000, Sha256 = new string('C', 64), PublishedUtc = DateTimeOffset.UtcNow.AddDays(-4) }] });
         }
+        foreach (var (id, name) in new[] { ("layout", "Layout Viewer"), ("board", "Board Analyzer"), ("signal", "Signal Integrity Explorer"), ("report", "Report Studio"), ("tools", "변환 도구") })
+            sampleCatalog.Apps.Add(new CatalogApp { Id = id, Name = name, Releases = [new AppRelease { Platform = Platforms.Current, Version = "1.0", FileName = "setup.exe", Size = 1234, PublishedUtc = DateTimeOffset.UtcNow, Sha256 = new string('C', 64) }] });
         // Test data is injected after startup; no real pairing code or external network connection is used.
         state.CommitSettings(localSettings);
         state.Cache = new CachedCatalog { Fingerprint = new string('A', 64), CheckedUtc = DateTimeOffset.Now, Catalog = sampleCatalog };
@@ -198,27 +257,27 @@ internal static class DesktopCheckRunner
         typeof(MainForm).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
         layout?.Prepare(form);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var tabs = (TabControl)typeof(MainForm).GetField("_tabs", flags)!.GetValue(form)!;
-        if (layout != null) CheckCatalogScrolling(form, tabs, flags);
+        var switchRole = (Button)typeof(MainForm).GetField("_switch", flags)!.GetValue(form)!;
+        if (layout != null) CheckCatalogScrolling(form, flags);
         typeof(MainForm).GetField("_remote", flags)!.SetValue(form, sampleCatalog);
         typeof(MainForm).GetField("_fingerprint", flags)!.SetValue(form, new string('A', 64));
         typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
         layout?.CheckActions(form);
-        for (var index = 0; index < tabs.TabCount; index++)
+        foreach (var view in new[] { "programs", "host" })
         {
-            tabs.SelectedIndex = index;
+            if (view == "host") switchRole.PerformClick();
             form.PerformLayout();
             Application.DoEvents();
-            layout?.Inspect(form, new[] { "local", "catalog", "host" }[index]);
+            layout?.Inspect(form, view);
             using var bitmap = new Bitmap(form.Width, form.Height);
             form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-            var path = Path.GetFullPath(Path.Combine(outputDirectory, "program-manager-" + new[] { "local", "catalog", "host" }[index] + ".png"));
+            var path = Path.GetFullPath(Path.Combine(outputDirectory, "program-manager-" + view + ".png"));
             bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             Console.WriteLine(path);
         }
         state.Settings.HostEnabled = false;
         typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
-        tabs.SelectedIndex = 1; form.PerformLayout(); Application.DoEvents();
+        form.PerformLayout(); Application.DoEvents();
         layout?.Inspect(form, "client-only");
         using (var bitmap = new Bitmap(form.Width, form.Height))
         {
@@ -263,7 +322,7 @@ internal static class DesktopCheckRunner
                 {
                     var browser = dialog.Controls.OfType<WebBrowser>().Single();
                     if (browser.ReadyState != WebBrowserReadyState.Complete) return;
-                    Assert(browser.Document?.GetElementById("client") != null && browser.Document?.Body?.InnerText?.Contains("GitHub") == true && browser.Url?.Fragment == "#client", "installed HTML viewer loads real guide and selected client section without browser association");
+                    Assert(browser.Document?.GetElementById("client") != null && browser.Document?.Body?.InnerText?.Contains("GitHub") == true && browser.Url?.Fragment == "#screens" && browser.Document.Body.InnerText.Contains("프로그램 제거"), "installed HTML viewer loads the unified client guide without browser association");
                     browser.Navigate("https://example.invalid/");
                     Assert(browser.Url?.IsFile == true, "offline viewer blocks external navigation");
                 }
@@ -308,7 +367,7 @@ internal static class DesktopCheckRunner
                 }
                 else if (dialogName == "settings-client") Dialogs.Settings(form, state, "client");
                 else if (dialogName == "help") typeof(MainForm).GetMethod("ShowHelp", flags)!.Invoke(form, null);
-                else typeof(MainForm).GetMethod("ShowHostHistory", flags)!.Invoke(form, null);
+                else typeof(MainForm).GetMethod("ShowHistory", flags)!.Invoke(form, null);
             }
             finally { Application.Idle -= capture; }
         }
@@ -633,10 +692,10 @@ internal static class DesktopCheckRunner
         form.PopulateTrayMenu(menu);
         Assert(!RecentItems(menu).Single(item => (string)item.Tag! == missing.Id).Enabled, "recent menu disables missing executable");
 
-        var search = (TextBox)typeof(MainForm).GetField("_localSearch", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
-        var localGrid = (DataGridView)typeof(MainForm).GetField("_local", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
+        var search = (TextBox)typeof(MainForm).GetField("_search", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
+        var localGrid = (FlowLayoutPanel)typeof(MainForm).GetField("_icons", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
         search.Text = "no-matching-program-" + Guid.NewGuid().ToString("N");
-        Assert(localGrid.Rows.Count == 0, "search removes all visible local rows for tray independence check");
+        Assert(localGrid.Controls.Count == 0, "search removes all visible local rows for tray independence check");
         form.PopulateTrayMenu(menu);
         Assert(RecentItems(menu).Select(item => (string)item.Tag!).SequenceEqual(state.RecentPrograms.Select(p => p.Id)), "recent tray is independent of visible list filter");
         var busy = typeof(MainForm).GetField("_busy", BindingFlags.Instance | BindingFlags.NonPublic)!;

@@ -44,16 +44,21 @@ internal sealed class LayoutCheck
         {
             var controls = Descendants(form).ToArray();
             var search = controls.OfType<TextBox>().Single(c => c.Visible && c.AccessibleName?.EndsWith(" 검색") == true).Parent!;
-            var refresh = search.Parent!.Controls.OfType<Button>().Single();
-            var localSearch = controls.OfType<TextBox>().Single(c => c.AccessibleName == "내 프로그램 검색").Parent!;
+            var refresh = search.Parent!.Controls.OfType<Button>().First();
+            var label = search.Parent!.Controls.OfType<Label>().Single();
+            Check(Math.Abs(label.Top + label.Height / 2 - search.Top - search.Height / 2) <= 4, prefix, $"search label alignment: {label.Bounds} / {search.Bounds}");
+            var localSearch = controls.OfType<TextBox>().Single(c => c.AccessibleName == "프로그램 검색").Parent!;
             Check(Math.Abs(search.Width - localSearch.Width) <= 1, prefix, $"tab search widths differ: {search.Width} / {localSearch.Width}");
             Check(Math.Abs(search.Height - refresh.Height) <= 1 && Math.Abs(search.Top - refresh.Top) <= 1, prefix, $"search/button alignment: {search.Bounds} / {refresh.Bounds}");
+            var icons = controls.OfType<FlowLayoutPanel>().Single(c => c.AccessibleName == "프로그램");
+            Check(!icons.HorizontalScroll.Visible && icons.Controls.Count > 0 && icons.ClientSize.Height >= icons.Controls[0].Height, prefix, "icon area must fit at least one full row");
+            Check(icons.Controls.OfType<ProgramManager.ProgramTile>().Count(tile => tile.TabStop) == 1, prefix, "exactly one keyboard selection");
             var choice = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "대상 Windows");
             if (choice.Visible)
             {
-                var install = controls.OfType<Button>().Single(c => c.Text == "설치 / 업데이트");
-                Check(Math.Abs(choice.Height - install.Height) <= 1 && Math.Abs(choice.Top - install.Top) <= 1, prefix, $"Windows dropdown/button alignment: {choice.Bounds} / {install.Bounds}");
-                Observations.Add($"{prefix}: Windows dropdown={choice.Bounds}; install={install.Bounds}; search={search.Bounds}; refresh={refresh.Bounds}");
+
+                Check(Math.Abs(choice.Height - refresh.Height) <= 1 && Math.Abs(choice.Top - refresh.Top) <= 1, prefix, $"Windows dropdown/button alignment: {choice.Bounds} / {refresh.Bounds}");
+                Observations.Add($"{prefix}: Windows dropdown={choice.Bounds}; search={search.Bounds}; refresh={refresh.Bounds}");
             }
         }
         if (form is ProgramManager.MainForm)
@@ -162,15 +167,14 @@ internal sealed class LayoutCheck
         var searches = controls.OfType<TextBox>().Where(control => control.AccessibleName?.EndsWith(" 검색") == true).ToArray();
         var platform = controls.OfType<ComboBox>().Single(control => control.AccessibleName == "대상 Windows");
         foreach (var search in searches) search.Text = "no-matching-program-" + Guid.NewGuid().ToString("N");
-        foreach (var text in new[] { "실행", "편집", "목록에서 제거", "설치 / 업데이트", "기존 설치 연결", "설명 / 이력" })
-            Check(!buttons.Single(button => button.Text == text).Enabled, "actions/empty", text + " should be disabled without a selected program");
+        var more = buttons.Single(b => b.Text == "작업 ▾");
+        Check(!more.Enabled && !Descendants(form).OfType<ProgramManager.ProgramTile>().Any(), "actions/empty", "empty result has no action target");
         foreach (var search in searches) search.Clear();
-        foreach (var text in new[] { "실행", "편집", "목록에서 제거", "설치 / 업데이트", "기존 설치 연결" })
-            Check(buttons.Single(button => button.Text == text).Enabled, "actions/populated", text + " should be enabled for a compatible selected program");
+        var tiles = Descendants(form).OfType<ProgramManager.ProgramTile>().ToArray();
+        Check(more.Enabled && tiles.Any(tile => tile.Local != null) && tiles.Any(tile => tile.Local == null), "actions/populated", "local and available icons coexist");
         var originalPlatform = platform.SelectedIndex;
         platform.SelectedIndex = 1 - originalPlatform;
-        foreach (var text in new[] { "설치 / 업데이트", "기존 설치 연결" })
-            Check(!buttons.Single(button => button.Text == text).Enabled, "actions/platform", text + " should be disabled for another Windows target");
+        Check(more.Enabled && buttons.Single(b => b.Text == "실행").Enabled, "actions/platform", "launch stays available for another Windows target");
         platform.SelectedIndex = originalPlatform;
         Observations.Add("Verified empty/filtered list action states and Windows target selection.");
     }

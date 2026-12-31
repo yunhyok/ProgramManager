@@ -284,7 +284,7 @@ internal static class Dialogs
         Row(receiving, "연결할 대상", preview);
         var disconnect = new CheckBox { Name = "DisconnectHost", Text = "현재 호스트 연결 해제", AutoSize = true };
         Row(receiving, "연결 해제", disconnect);
-        Note(receiving, "‘연결 확인’은 목록을 받아볼 수 있는지 검사합니다. ‘설정 적용’을 누르면 연결을 저장하고 배포 목록을 바로 표시합니다. 배포 목록의 앱을 설치해야 ‘내 프로그램’에 등록할 수 있습니다.");
+        Note(receiving, "‘연결 확인’으로 호스트 접속을 검사합니다. ‘설정 적용’을 누르면 설치 가능한 프로그램이 옅은 아이콘으로 표시됩니다. 이미 설치했다면 아이콘을 오른쪽 클릭해 ‘기존 설치 연결’을 선택하세요.");
 
         var status = Ui.Label("변경한 옵션은 ‘설정 적용’을 눌러 저장하세요.", 9);
         status.Name = "ConnectionSettingsStatus";

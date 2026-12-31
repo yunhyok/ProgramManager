@@ -54,6 +54,8 @@ internal static class InstallDetectionChecks
         var recordKey = scenario.RecordKey;
         Assert(File.Exists(first) && File.Exists(second), "sample installers are built");
         Assert(Installed(scenario) is null, "the sample program is not installed before the check");
+        InstalledPrograms.Entry? removal = null;
+        string target = "";
         AppRelease Release(string version, string file) => new() { Version = version, Platform = Platforms.Current, FileName = file };
         // Neither the repository nor the setup file is named like the product ("Fixture Tool Suite").
         var app = new CatalogApp { Id = "gh-detection-sample-0a1b2c3d", Name = "detection-sample", GitHubRepository = "owner/detection-sample", Releases = [Release("2.0.0", Path.GetFileName(first))] };
@@ -111,6 +113,10 @@ internal static class InstallDetectionChecks
             Assert(detection.Fresh && detection.Program?.Id == saved.Id && detection.Program.InstalledVersion == "2.1.0" && InstalledPrograms.ConfirmedVersion(detection, update.Releases[0], 0) == "2.1.0", "the update is found through the registered record: " + detection.Reason);
             Assert(InstalledPrograms.Executable(detection.Program!.Path).Equals(program, StringComparison.OrdinalIgnoreCase), "the program file is still the right one of two");
 
+            target = InstalledPrograms.Executable(detection.Program.Path);
+            removal = inventory.RemovalEntry(detection.Program, target);
+            Assert(removal == updated && !InstalledPrograms.Removed(updated, target), "removal matches the updated installation and requires actual removal");
+            Assert(InstalledPrograms.InteractiveUninstall(updated, target) == null, "an elevated manager delegates removal to Windows");
             // Without a setup run (linking an existing installation): by name, with the localized title.
             var named = inventory.Find(new CatalogApp { Id = "named", Name = "fixture-tool-suite" }, null, out var reason);
             Assert(named?.InstallationKey == recordKey && InstalledPrograms.Executable(named.Path).Equals(program, StringComparison.OrdinalIgnoreCase), "an app named like the product is linked despite the version word in the title: " + reason);
@@ -119,6 +125,7 @@ internal static class InstallDetectionChecks
             Assert(inventory.Find(new CatalogApp { Id = "other", Name = "fixture-tool" }, null, out _) is null, "a differently named app is not linked");
         }
         finally { Remove(scenario); }
+        Assert(removal != null && InstalledPrograms.Removed(removal, target), "removal is confirmed after the setup record and target disappear");
         Assert(Installed(scenario) is null && InstalledPrograms.Read().Entries.All(e => e.Key != recordKey), "the sample program is removed again");
         Console.WriteLine($"PASS: real setup programs ({scenario.Label}, {recordKey.Substring(0, recordKey.LastIndexOf('|'))}) — record time, default and Korean titles, setup-declared name, stale packaging version, update and removal");
     }

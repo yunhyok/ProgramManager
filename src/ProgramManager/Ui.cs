@@ -56,6 +56,7 @@ internal static class Ui
             choice.ItemHeight = Math.Max(1, choice.ItemHeight + ControlHeight(choice) - choice.Height);
             // Native preferred size otherwise reports the smaller, font-only height to layouts.
             choice.MinimumSize = new Size(0, ControlHeight(choice));
+            choice.Height = choice.MinimumSize.Height;
             choice.Parent?.PerformLayout();
         }
         // Fields dialogs complete initial DPI scaling in OnLoad, after handles exist.
@@ -167,9 +168,23 @@ internal static class Ui
             graphics.DrawLine(arrow, 23, 20, 23, 28);
         }
         var handle = bitmap.GetHicon();
+        return TakeIcon(handle);
+    }
+    private static Icon TakeIcon(IntPtr handle)
+    {
         try { using var icon = Icon.FromHandle(handle); return (Icon)icon.Clone(); }
         finally { DestroyIcon(handle); }
     }
+
+    // Request the drawing size so high-DPI tiles use the executable's large icons.
+    internal static Icon? ProgramIcon(string path, int size)
+    {
+        if (SHDefExtractIcon(path, 0, 0, out var handle, IntPtr.Zero, size) != 0 || handle == IntPtr.Zero) return null;
+        return TakeIcon(handle);
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SHDefExtractIcon(string path, int index, uint flags, out IntPtr large, IntPtr small, int size);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr icon);
 
     private static void FitHeaders(DataGridView grid)

@@ -10,6 +10,20 @@ internal static class InstalledProgramsChecks
         // Read existing binaries and use in-memory uninstall records; never imitate an
         // installation by copying executables or writing registry entries on the user's PC.
         var executable = Application.ExecutablePath;
+        using (var icon = Ui.ProgramIcon(executable, 64))
+            Assert(icon != null && icon.Width > 0, "program tiles extract the executable icon without launching it");
+        var target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "reg.exe");
+        var removals = new InstalledPrograms();
+        var record = new InstalledPrograms.Entry { Key = "LocalMachine|Registry32|Test", Name = "Sample", Icon = target, Uninstall = "uninstall.exe /silent" };
+        var registered = new LocalProgram { InstallationKey = record.Key, Path = target };
+        removals.Entries.Add(record);
+        Assert(removals.RemovalEntry(registered, target) == record && !InstalledPrograms.Removed(record, target), "a matching registration does not prove removal while the file exists");
+        Assert(InstalledPrograms.InteractiveUninstall(record, target) == null, "never execute arbitrary registry arguments");
+        registered.InstallationKey = "unrelated";
+        Assert(removals.RemovalEntry(registered, target) == null, "a stale installation identity cannot select another product");
+        registered.InstallationKey = record.Key;
+        removals.Entries.Add(new InstalledPrograms.Entry { Name = "Other", Icon = target });
+        Assert(removals.RemovalEntry(registered, target) == null && removals.RemovalEntry(registered, "") == null, "ambiguous and missing targets require Windows confirmation");
         var name = "Detection Example " + Guid.NewGuid().ToString("N");
         var app = new CatalogApp { Id = "detection-example", Name = name, Releases = [new AppRelease { Version = "2.0", Platform = Platforms.Current }] };
         {
@@ -62,7 +76,7 @@ internal static class InstalledProgramsChecks
                 bitmap.Save(Path.Combine(artifacts, "program-manager-app-updates.png")); menu.Close();
             }
             ((ToolStripMenuItem)updates.DropDownItems[0]).PerformClick();
-            Assert(((TabControl)typeof(MainForm).GetField("_tabs", Flags)!.GetValue(form)!).SelectedIndex == 1, "tray update selection opens the distribution catalog");
+            Assert(((ProgramTile)typeof(MainForm).GetField("_selected", Flags)!.GetValue(form)!).App == app, "tray update selection focuses the matching program icon");
             typeof(MainForm).GetField("_managerUpdate", Flags)!.SetValue(form, new ManagerUpdate { Release = new AppRelease { Version = "0.10.0", Platform = Platforms.Current } });
             form.PopulateTrayMenu(menu);
             var combined = menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "업데이트 2개");

@@ -16,6 +16,7 @@
     <Reference Include="System.Net.Http" Condition="'$(TargetFramework)' == 'net48'" />
     <ProjectReference Include="../../src/ProgramManager.Core/ProgramManager.Core.csproj" />
     <Compile Include="../../src/ProgramManager/AppState.cs" Link="AppState.cs" />
+    <Compile Include="$(UiSourceDirectory)/ProgramTile.cs" Link="ProgramTile.cs" />
     <Compile Include="$(UiSourceDirectory)/MainForm.cs" Link="MainForm.cs" />
     <Compile Include="$(UiSourceDirectory)/Dialogs.cs" Link="Dialogs.cs" />
     <Compile Include="$(UiSourceDirectory)/Ui.cs" Link="Ui.cs" />

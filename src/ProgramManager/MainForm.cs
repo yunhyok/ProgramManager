@@ -10,21 +10,24 @@ internal sealed class MainForm : Form
     private readonly NotifyIcon _tray;
     private readonly Icon? _ownedIcon;
     private readonly Icon _appUpdateIcon;
-    private List<(LocalProgram Program, CatalogApp App, AppRelease Release)> _appUpdates = [];
+    private readonly List<(LocalProgram Program, CatalogApp App, AppRelease Release)> _appUpdates = [];
     private bool _appBalloon;
-    private readonly TabControl _tabs = Ui.Tabs();
-    private readonly DataGridView _local = Ui.Grid(("프로그램", 26), ("설치 버전", 13), ("업데이트", 16), ("실행 경로", 45));
-    private readonly DataGridView _catalog = Ui.Grid(("프로그램", 27), ("설치 버전", 13), ("배포 버전", 13), ("상태", 21), ("설명", 30));
-    private readonly DataGridView _host = Ui.Grid(("프로그램", 26), ("GitHub 저장소", 30), ("Win 10/11", 15), ("Win 7/8", 15), ("배포본 수", 12));
-    private readonly TextBox _localSearch = new() { Width = 250, AccessibleName = "내 프로그램 검색" };
-    private readonly TextBox _catalogSearch = new() { Width = 250, AccessibleName = "배포 카탈로그 검색" };
-    private readonly TextBox _hostSearch = new() { Width = 250, AccessibleName = "호스트 관리 검색" };
-    private readonly ComboBox _platform = Ui.Choice();
-    private readonly TextBox _details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Color.White, BorderStyle = BorderStyle.None, AccessibleName = "프로그램 설명과 버전 기록" };
+    private readonly TableLayoutPanel _workspace = new() { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
+    private readonly FlowLayoutPanel _icons = new() { Dock = DockStyle.Fill, AutoScroll = true, AccessibleName = "프로그램", AccessibleRole = AccessibleRole.List, AllowDrop = true, Margin = Padding.Empty };
+    private readonly ContextMenuStrip _actions = new();
+    private readonly TextBox _search = new() { Width = 220, AccessibleName = "프로그램 검색" };
+    private readonly TextBox _hostSearch = new() { Width = 220, AccessibleName = "호스트 관리 검색" };
+    private readonly ComboBox _platform = Ui.Choice(240);
+    private readonly TextBox _details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, AccessibleName = "프로그램 설명과 버전 기록" };
+    private readonly Label _heading = Ui.Label("프로그램 관리", 20, true);
     private readonly Label _summary = Ui.Label("", 10);
     private readonly Label _connection = Ui.Label("", 9);
-    private readonly Label _receiveStatus = Ui.Label("", 10);
-    private readonly Label _hostStatus = Ui.Label("호스트 기능을 켜면 다른 PC에 프로그램을 배포할 수 있습니다.", 10);
+    private readonly Label _notice = Ui.Label("", 9);
+    private readonly FlowLayoutPanel _clientBar, _hostBar;
+    private readonly Button _register, _switch, _primary, _more;
+    private ProgramTile? _selected;
+    private bool _showHost;
+    private string _hostStatus = "호스트 기능을 켜면 다른 PC에 프로그램을 배포할 수 있습니다.";
     private readonly ToolStripStatusLabel _status = new("준비");
     private readonly ToolStripProgressBar _progress = new() { Visible = false, Maximum = 100, Width = 150 };
     private readonly ToolStripDropDownButton _cancel = new("취소") { Visible = false };
@@ -40,7 +43,6 @@ internal sealed class MainForm : Form
     private readonly ManagerUpdater _managerUpdater;
     private ManagerUpdate? _managerUpdate;
     private bool _checkingManager, _checkingUpdates;
-    private readonly TabPage _hostPage;
     private string _catalogWarning = "";
     private CancellationTokenSource? _operation;
     private bool _busy, _quitting, _settingsOpen, _disposed;
@@ -51,8 +53,8 @@ internal sealed class MainForm : Form
         _state = state;
         _managerUpdater = new ManagerUpdater(state.Root);
         Text = Program.DisplayName;
-        ForeColor = Ui.Ink;
-        BackColor = Ui.Canvas;
+        ForeColor = ProgramTile.Ink;
+        BackColor = Color.FromArgb(32, 34, 38);
         ClientSize = new Size(1110, 740);
         MinimumSize = new Size(900, 650);
         StartPosition = FormStartPosition.CenterScreen;
@@ -70,81 +72,107 @@ internal sealed class MainForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var heading = Ui.Label("프로그램 관리", 20, true);
-        heading.Dock = DockStyle.Fill;
-        header.Controls.Add(heading, 0, 0);
-        var headerButtons = Ui.Bar(Ui.Button("설정", async (_, _) => await SettingsAsync()), Ui.Button("도움말", (_, _) => ShowHelp()));
+        _heading.Dock = DockStyle.Fill;
+        _heading.ForeColor = ForeColor;
+        header.Controls.Add(_heading, 0, 0);
+        Button ActionButton(string text, EventHandler action, bool primary = false)
+        {
+            var button = Ui.Button(text, action, primary);
+            button.BackColor = primary ? Color.FromArgb(56, 108, 176) : ProgramTile.PanelColor;
+            button.ForeColor = ProgramTile.Ink;
+            button.FlatAppearance.BorderColor = primary ? button.BackColor : Color.FromArgb(84, 92, 106);
+            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(64, 121, 192) : Color.FromArgb(61, 67, 77);
+            button.FlatAppearance.MouseDownBackColor = Color.FromArgb(40, 79, 129);
+            button.GotFocus += (_, _) => button.FlatAppearance.BorderColor = ProgramTile.Accent;
+            button.LostFocus += (_, _) => button.FlatAppearance.BorderColor = primary ? button.BackColor : Color.FromArgb(84, 92, 106);
+            return button;
+        }
+        _switch = ActionButton("호스트 관리", (_, _) => ShowPrograms(!_showHost));
+        _register = ActionButton("+ 프로그램 등록", (_, _) => EditLocal(), true);
+        var headerButtons = Ui.Bar(_register, _switch, ActionButton("설정", async (_, _) => await SettingsAsync()), ActionButton("도움말", (_, _) => ShowHelp()));
         headerButtons.WrapContents = false;
         headerButtons.Dock = DockStyle.None;
         headerButtons.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         header.Controls.Add(headerButtons, 1, 0);
-        _summary.Dock = _connection.Dock = _hostStatus.Dock = DockStyle.Fill;
-        _summary.ForeColor = _connection.ForeColor = _hostStatus.ForeColor = _receiveStatus.ForeColor = Ui.Muted;
-        _connection.Margin = new Padding(0, 12, 0, 0);
+        _summary.Dock = _connection.Dock = _notice.Dock = DockStyle.Fill;
+        _summary.ForeColor = _connection.ForeColor = _notice.ForeColor = ProgramTile.Muted;
+        _connection.Margin = new Padding(0, 10, 0, 0);
+        _notice.Margin = new Padding(4, 0, 0, 8);
         header.Controls.Add(_summary, 0, 1);
         header.SetColumnSpan(_summary, 2);
         shell.Controls.Add(header, 0, 0);
-        shell.Controls.Add(_tabs, 0, 1);
+        shell.Controls.Add(_workspace, 0, 1);
         shell.Controls.Add(_connection, 0, 2);
         _cancel.Click += (_, _) => _operation?.Cancel();
         _platform.Items.AddRange([Platforms.Label(Platforms.Modern), Platforms.Label(Platforms.Legacy)]);
         _platform.AccessibleName = "대상 Windows";
         _platform.SelectedIndex = Platforms.Current == Platforms.Modern ? 0 : 1;
         _platform.SelectedIndexChanged += (_, _) => Render();
+        _platform.BackColor = Color.FromArgb(29, 32, 37);
+        _platform.ForeColor = ForeColor;
+        _platform.FlatStyle = FlatStyle.Flat;
 
-        var launch = Ui.Button("실행", (_, _) => Launch(), true);
-        var edit = Ui.Button("편집", (_, _) => EditLocal(Selected<LocalProgram>(_local)));
-        var remove = Ui.Button("목록에서 제거", (_, _) => RemoveLocal());
-        launch.Enabled = edit.Enabled = remove.Enabled = false;
-        _local.SelectionChanged += (_, _) => launch.Enabled = edit.Enabled = remove.Enabled = Selected<LocalProgram>(_local) != null;
-        _tabs.TabPages.Add(Page("내 프로그램", _localSearch, Ui.Button("설치 정보 새로고침", async (_, _) => await RefreshLocalAsync()), Ui.Bar(launch, Ui.Button("+ 프로그램 등록", (_, _) => EditLocal()), edit, remove), _local, Ui.Label("이 PC의 프로그램을 등록하고 실행합니다. 배포 앱과 연결하려면 ‘배포 카탈로그’에서 ‘기존 설치 연결’을 선택하세요.", 9)));
-        var catalogPane = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        catalogPane.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        catalogPane.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        catalogPane.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
-        catalogPane.Controls.Add(_catalog, 0, 0);
-        var detailPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12), BackColor = Ui.Canvas, Margin = new Padding(0, 12, 0, 0) };
-        detailPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        detailPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        detailPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        detailPanel.Controls.Add(Ui.Label("설명 및 버전 기록", 9, true), 0, 0);
-        _details.BackColor = Ui.Canvas;
-        detailPanel.Controls.Add(_details, 0, 1);
-        catalogPane.Controls.Add(detailPanel, 0, 1);
-        var install = Ui.Button("설치 / 업데이트", async (_, _) => await InstallAsync(), true);
-        var link = Ui.Button("기존 설치 연결", async (_, _) => await LinkExistingAsync());
-        var offlineHelp = Ui.Button("오프라인 설명", async (_, _) => await OpenDocumentationAsync(false));
-        install.Enabled = link.Enabled = offlineHelp.Enabled = false;
-        _catalog.SelectionChanged += (_, _) =>
+        Control Search(TextBox box)
         {
-            var app = Selected<CatalogApp>(_catalog);
-            var release = app is null ? null : Platforms.Latest(app, TargetPlatform);
-            offlineHelp.Enabled = app != null;
-            link.Enabled = app != null && TargetPlatform == Platforms.Current;
-            install.Text = release?.IsArchive == true ? "ZIP 다운로드" : "설치 / 업데이트";
-            // Enabled reads include the temporarily disabled parent during refresh.
-            install.Enabled = app != null && release != null && (release.IsArchive || TargetPlatform == Platforms.Current);
+            var field = Ui.SearchField(box);
+            box.ForeColor = ForeColor;
+            field.BackColor = box.BackColor = _platform.BackColor;
+            box.TextChanged += (_, _) => Render();
+            return field;
+        }
+        Label SearchLabel()
+        {
+            var label = Ui.Label("검색", 10, true);
+            label.ForeColor = ForeColor;
+            return label;
+        }
+        _clientBar = Ui.Bar(SearchLabel(), Search(_search), _platform,
+            ActionButton("새로고침", async (_, _) => await RefreshAsync()),
+            ActionButton("연결 설정", async (_, _) => await SettingsAsync("client")));
+        _hostBar = Ui.Bar(SearchLabel(), Search(_hostSearch), ActionButton("GitHub 동기화", async (_, _) => await SyncGitHubAsync()),
+            ActionButton("저장소 선택", async (_, _) => await SelectRepositoriesAsync(), true),
+            ActionButton("임시 파일 정리", (_, _) => ClearTemporaryFiles()));
+        _workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
+        _workspace.Controls.Add(_clientBar, 0, 0);
+        _workspace.Controls.Add(_hostBar, 0, 1);
+        _workspace.Controls.Add(_notice, 0, 2);
+        _workspace.Controls.Add(_icons, 0, 3);
+
+        var details = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(14, 12, 6, 10), BackColor = ProgramTile.PanelColor, Margin = new Padding(4, 10, 4, 0) };
+        details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        details.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        details.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _details.BackColor = details.BackColor;
+        _details.ForeColor = ForeColor;
+        details.Controls.Add(_details, 0, 0);
+        _primary = ActionButton("실행", async (_, _) => await PrimaryAsync(), true);
+        _more = ActionButton("작업 ▾", (sender, _) => { var button = (Button)sender!; _actions.Show(button, new Point(0, button.Height)); });
+        var buttons = Ui.Bar(_primary, _more);
+        buttons.WrapContents = false;
+        buttons.Anchor = AnchorStyles.Right;
+        buttons.Dock = DockStyle.None;
+        details.Controls.Add(buttons, 1, 0);
+        _workspace.Controls.Add(details, 0, 4);
+        _actions.Opening += (_, e) =>
+        {
+            if (_actions.SourceControl is ProgramTile tile && tile.Parent == _icons && _selected != tile) SelectTile(tile);
+            if (_busy || _settingsOpen || _selected == null) { e.Cancel = true; return; }
+            PopulateActions();
+            e.Cancel = false;
         };
-        _tabs.TabPages.Add(Page("배포 카탈로그", _catalogSearch, Ui.Button("목록 새로고침", async (_, _) => await RefreshAsync()), Ui.Bar(_platform, install, link, offlineHelp, Ui.Button("연결 설정", async (_, _) => await SettingsAsync("client"))), catalogPane, _receiveStatus));
-        var history = Ui.Button("설명 / 이력", (_, _) => ShowHostHistory());
-        var hostHelp = Ui.Button("오프라인 설명", async (_, _) => await OpenDocumentationAsync(true));
-        history.Enabled = hostHelp.Enabled = false;
-        _host.SelectionChanged += (_, _) => history.Enabled = hostHelp.Enabled = Selected<CatalogApp>(_host) != null;
-        _hostPage = Page("호스트 관리", _hostSearch, Ui.Button("GitHub 동기화", async (_, _) => await SyncGitHubAsync()), Ui.Bar(Ui.Button("저장소 선택", async (_, _) => await SelectRepositoriesAsync(), true), history, hostHelp, Ui.Button("임시 파일 정리", (_, _) => ClearTemporaryFiles())), _host, _hostStatus);
-        _tabs.TabPages.Add(_hostPage);
-        _host.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) ShowHostHistory(); };
-        _local.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) Launch(); };
-        _local.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.Handled = true; e.SuppressKeyPress = true; Launch(); } };
-        _catalog.SelectionChanged += (_, _) => ShowDetails();
-        _local.AllowDrop = true;
-        _local.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
-        _local.DragDrop += (_, e) =>
+        _icons.DragEnter += (_, e) => e.Effect = !_showHost && !_busy && e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        _icons.DragDrop += (_, e) =>
         {
-            if (!_busy && e.Data?.GetData(DataFormats.FileDrop) is string[] paths)
+            if (!_showHost && !_busy && e.Data?.GetData(DataFormats.FileDrop) is string[] paths)
                 foreach (var path in paths) EditLocal(initialPath: path);
         };
 
-        var statusStrip = new StatusStrip { BackColor = Color.White, ForeColor = Ui.Muted };
+        var statusStrip = new StatusStrip { BackColor = ProgramTile.PanelColor, ForeColor = ProgramTile.Muted };
         _status.Spring = true;
         _status.TextAlign = ContentAlignment.MiddleLeft;
         statusStrip.Items.AddRange([_progress, _cancel, _status]);
@@ -204,7 +232,7 @@ internal sealed class MainForm : Form
         }
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Program.DisplayName, null, (_, _) => ShowManager());
-        menu.Items.Add("프로그램 목록", null, (_, _) => { _tabs.SelectedIndex = 0; ShowManager(); });
+        menu.Items.Add("프로그램 목록", null, (_, _) => { ShowPrograms(); ShowManager(); });
         if (UpdateCount > 0)
         {
             var updates = new ToolStripMenuItem("업데이트 " + UpdateCount + "개") { Enabled = !_busy && !_checkingManager && !_checkingUpdates };
@@ -220,27 +248,7 @@ internal sealed class MainForm : Form
         menu.Items.Add("종료", null, async (_, _) => await QuitAsync());
     }
 
-    private TabPage Page(string text, TextBox search, Button refresh, Control toolbar, Control body, Control? note = null)
-    {
-        var page = new TabPage(text) { BackColor = Color.White, Padding = new Padding(16) };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = note is null ? 3 : 4, ColumnCount = 1 };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var searchLabel = Ui.Label("검색", 10, true);
-        searchLabel.Margin = new Padding(0, 0, 12, 8);
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(Ui.Bar(searchLabel, Ui.SearchField(search), refresh), 0, 0);
-        search.TextChanged += (_, _) => Render();
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(toolbar, 0, 1);
-        if (note != null) { note.ForeColor = Ui.Muted; note.Margin = new Padding(0, 4, 0, 12); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); layout.Controls.Add(note, 0, 2); }
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(body, 0, note is null ? 2 : 3);
-        page.Controls.Add(layout);
-        return page;
-    }
-
     private string TargetPlatform => _platform.SelectedIndex == 0 ? Platforms.Modern : Platforms.Legacy;
-    private static T? Selected<T>(DataGridView grid) where T : class => grid.SelectedRows.Count > 0 ? grid.SelectedRows[0].Tag as T : null;
     private static bool Matches(string name, TextBox search) => name.IndexOf(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase) >= 0;
 
     private void LoadCatalogs()
@@ -254,71 +262,176 @@ internal sealed class MainForm : Form
     private PairingInfo? ActivePairing => _state.Pairing ?? (_state.Settings.HostEnabled && _identity != null ? _identity.CreatePairing("127.0.0.1", _state.Settings.Port) : null);
     private int UpdateCount => _appUpdates.Count + (_managerUpdate is null ? 0 : 1);
 
+    private void ShowPrograms(bool host = false)
+    {
+        if (_showHost == host) return;
+        _showHost = host && _state.Settings.HostEnabled;
+        Render();
+    }
+
     private void Render()
     {
-        if (_state.Settings.HostEnabled && !_tabs.TabPages.Contains(_hostPage)) _tabs.TabPages.Add(_hostPage);
-        else if (!_state.Settings.HostEnabled && _tabs.TabPages.Contains(_hostPage)) _tabs.TabPages.Remove(_hostPage);
-        var localId = Selected<LocalProgram>(_local)?.Id;
-        var catalogId = Selected<CatalogApp>(_catalog)?.Id;
-        var hostId = Selected<CatalogApp>(_host)?.Id;
-        _local.Rows.Clear();
-        foreach (var item in _state.Settings.Programs.Where(p => Matches(p.Name, _localSearch)).OrderBy(p => p.Name))
+        if (_actions.Visible) _actions.Close();
+        _showHost &= _state.Settings.HostEnabled;
+        _switch.Visible = _state.Settings.HostEnabled;
+        _register.Visible = !_showHost;
+        _switch.Text = _showHost ? "프로그램으로 돌아가기" : "호스트 관리";
+        _heading.Text = _showHost ? "호스트 관리" : "프로그램 관리";
+        _clientBar.Visible = !_showHost;
+        _hostBar.Visible = _showHost;
+
+        var programs = _state.Settings.Programs;
+        var apps = _remote.Apps.ToDictionary(a => a.Id);
+        var linked = new HashSet<string>();
+        _appUpdates.Clear();
+        var items = new List<(LocalProgram? Local, CatalogApp? App)>();
+        foreach (var local in programs)
         {
-            var app = item.HostFingerprint == _fingerprint ? _remote.Apps.FirstOrDefault(a => a.Id == item.CatalogId) : null;
-            var latest = app is null ? null : Platforms.Latest(app, Platforms.Current);
-            var status = !File.Exists(item.Path) ? "경로 확인 필요" : latest is null ? "등록됨" : InstallStatus(item, latest);
-            var row = _local.Rows[_local.Rows.Add(item.Name, item.InstalledVersion.Length > 0 ? item.InstalledVersion : "미확인", status, item.Path)];
-            row.Tag = item;
-            if (status == "업데이트 가능") row.DefaultCellStyle.ForeColor = Ui.Blue;
+            CatalogApp? app = null;
+            if (local.HostFingerprint == _fingerprint && apps.TryGetValue(local.CatalogId, out app))
+            {
+                linked.Add(app.Id);
+                if (Platforms.Latest(app, Platforms.Current) is AppRelease release && InstalledPrograms.IsUpdate(local, release))
+                    _appUpdates.Add((local, app, release));
+            }
+            if (!_showHost && (Matches(local.Name, _search) || app != null && Matches(app.Name, _search))) items.Add((local, app));
         }
-        _catalog.Rows.Clear();
-        foreach (var app in _remote.Apps.Where(a => Matches(a.Name, _catalogSearch)).OrderBy(a => a.Name))
+        foreach (var app in _showHost ? _published.Apps : _remote.Apps)
+            if ((_showHost || !linked.Contains(app.Id)) && Matches(app.Name, _showHost ? _hostSearch : _search)) items.Add((null, app));
+
+        var previous = _selected;
+        var hadFocus = _icons.ContainsFocus;
+        _icons.SuspendLayout();
+        var previousTiles = _icons.Controls.Cast<Control>().ToArray();
+        _icons.Controls.Clear();
+        foreach (var control in previousTiles) control.Dispose();
+        _selected = null;
+        _icons.AutoScrollPosition = Point.Empty;
+        foreach (var (local, app) in items.OrderBy(i => i.Local == null).ThenBy(i => i.Local?.Name ?? i.App!.Name))
         {
-            var release = Platforms.Latest(app, TargetPlatform);
-            var local = _state.FindInstalled(app.Id, _fingerprint);
-            var row = _catalog.Rows[_catalog.Rows.Add(app.Name, local?.InstalledVersion ?? "—", ReleaseVersion(release), release is null ? "Windows 배포 대기" : InstallStatus(local, release), app.Description)];
-            row.Tag = app;
+            var release = app == null ? null : Platforms.Latest(app, TargetPlatform);
+            var target = local == null ? "" : InstalledPrograms.Executable(local.Path);
+            var update = local != null && _appUpdates.Any(u => u.Program == local);
+            string caption;
+            if (_showHost) caption = $"배포본 {app!.Releases.Count}개";
+            else if (local == null) caption = release == null ? "배포 대기" : release.IsArchive ? "ZIP 다운로드" : InstallStatus(null, release);
+            else if (target.Length == 0) caption = "경로 확인 필요";
+            else if (update) caption = "업데이트 가능";
+            else caption = local.InstalledVersion.Length > 0 ? "v" + local.InstalledVersion : "등록됨";
+            var tile = new ProgramTile(local, app, target, update, caption, _showHost) { ContextMenuStrip = _actions };
+            tile.GotFocus += (_, _) => SelectTile(tile);
+            tile.DoubleClick += async (_, _) => { if (tile.Local != null && File.Exists(tile.Local.Path)) Launch(tile.Local); else await PrimaryAsync(); };
+            _icons.Controls.Add(tile);
         }
-        _host.Rows.Clear();
-        foreach (var app in _published.Apps.Where(a => Matches(a.Name, _hostSearch)).OrderBy(a => a.Name))
-            _host.Rows[_host.Rows.Add(app.Name, app.GitHubRepository.Length > 0 ? app.GitHubRepository : app.Id, ReleaseVersion(Platforms.Latest(app, Platforms.Modern), "—"), ReleaseVersion(Platforms.Latest(app, Platforms.Legacy), "—"), app.Releases.Count)].Tag = app;
-        RestoreSelection(_local, localId, x => ((LocalProgram)x).Id);
-        RestoreSelection(_catalog, catalogId, x => ((CatalogApp)x).Id);
-        RestoreSelection(_host, hostId, x => ((CatalogApp)x).Id);
-        _appUpdates = _state.Settings.Programs.Where(p => p.HostFingerprint == _fingerprint)
-            .Select(p => (Program: p, App: _remote.Apps.FirstOrDefault(a => a.Id == p.CatalogId)))
-            .Where(p => p.App != null && Platforms.Latest(p.App, Platforms.Current) is AppRelease release && InstalledPrograms.IsUpdate(p.Program, release))
-            .Select(p => (p.Program, App: p.App!, Release: Platforms.Latest(p.App!, Platforms.Current)!)).ToList();
+        _icons.ResumeLayout(true);
+        var tiles = _icons.Controls.OfType<ProgramTile>();
+        var selected = tiles.FirstOrDefault(t => previous?.Local != null && t.Local?.Id == previous.Local.Id)
+            ?? tiles.FirstOrDefault(t => previous?.App != null && t.App?.Id == previous.App.Id) ?? tiles.FirstOrDefault();
+        SelectTile(selected);
+        if (selected != null)
+        {
+            if (hadFocus) selected.Focus();
+            _icons.ScrollControlIntoView(selected);
+        }
         var updates = UpdateCount;
         if (_tray != null)
         {
             _tray.Icon = updates > 0 ? _appUpdateIcon : Icon;
             _tray.Text = Program.DisplayName + (updates > 0 ? " · 업데이트 " + updates + "개" : "");
         }
-        _summary.Text = $"내 프로그램 {_state.Settings.Programs.Count}개   ·   업데이트 {updates}개   ·   {Platforms.Label(Platforms.Current)}   ·   {(_state.Settings.HostEnabled ? "호스트 + 클라이언트" : "클라이언트")}";
-        _connection.Text = _state.Settings.HostEnabled && _state.Pairing is null ? "배포 접속 정보와 연결 코드: 설정 → 호스트 · 배포"
-            : _fingerprint.Length == 0 ? "호스트 연결: 설정 → 클라이언트 · 연결"
-            : _state.Cache.CheckedUtc == default ? "마지막 목록 확인: 확인 전 · 설정 → 클라이언트 · 연결에서 호스트를 확인할 수 있습니다."
-            : $"마지막 목록 확인: {_state.Cache.CheckedUtc.LocalDateTime:g} · 설정 → 클라이언트 · 연결에서 호스트를 확인할 수 있습니다.";
-        _receiveStatus.Text = _state.Pairing is PairingInfo connected ? $"받는 프로그램 · 호스트 {connected.Host}:{connected.Port} · 배포 앱 {_remote.Apps.Count}개\n이 목록은 설치 가능한 앱입니다. 설치하거나 ‘기존 설치 연결’을 해야 내 프로그램과 연결됩니다."
-            : _state.Settings.HostEnabled ? $"이 PC에서 배포하는 앱 {_remote.Apps.Count}개 · 여기에서 이 PC에도 설치할 수 있습니다.\n다른 호스트의 목록을 받으려면 ‘연결 설정’을 선택하세요."
-            : "다른 PC에서 프로그램 받기\n‘연결 설정’에서 호스트가 생성한 연결 코드를 등록하면 설치할 프로그램 목록이 표시됩니다.";
-        if (_catalogWarning.Length > 0) _receiveStatus.Text += "\n" + _catalogWarning;
-        ShowDetails();
+        _summary.Text = _showHost ? $"배포 프로그램 {_published.Apps.Count}개   ·   저장소 {_state.Settings.GitHubRepositories.Count}개"
+            : $"등록 {programs.Count}개   ·   배포 {_remote.Apps.Count}개   ·   업데이트 {updates}개";
+        _connection.Text = _state.Settings.HostEnabled && _state.Pairing is null ? "배포 접속 정보와 연결 코드  ·  설정 → 호스트 · 배포"
+            : _fingerprint.Length == 0 ? "호스트 미연결  ·  ‘연결 설정’에서 호스트가 제공한 연결 코드를 등록하세요."
+            : (_state.Pairing is { } pair ? $"호스트 {pair.Host}:{pair.Port}" : "호스트") + "   ·   " + (_state.Cache.CheckedUtc == default ? "목록 확인 전" : $"마지막 확인 {_state.Cache.CheckedUtc.LocalDateTime:g}");
+        _notice.Text = _showHost ? _hostStatus : "두 번 클릭하여 실행 또는 설치   ·   오른쪽 클릭으로 작업 선택";
+        if (!_showHost && _catalogWarning.Length > 0) _notice.Text += "\n" + _catalogWarning;
     }
 
-    private static void RestoreSelection(DataGridView grid, string? id, Func<object, string> getId)
+    private void SelectTile(ProgramTile? tile)
     {
-        if (grid.Rows.Count == 0) return;
-        var row = grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => r.Tag != null && getId(r.Tag) == id) ?? grid.Rows[0];
-        grid.ClearSelection();
-        grid.CurrentCell = row.Cells[0];
-        row.Selected = true;
+        if (_selected != null && _selected != tile) { _selected.TabStop = false; _selected.Invalidate(); }
+        _selected = tile;
+        _more.Enabled = tile != null;
+        if (tile == null)
+        {
+            _primary.Enabled = false;
+            _primary.Text = _showHost ? "설명 / 이력" : "실행";
+            _details.Text = (_showHost ? _hostSearch : _search).Text.Trim().Length > 0 ? "검색 결과가 없습니다."
+                : _showHost ? "‘저장소 선택’에서 배포할 프로그램을 선택하세요."
+                : "‘+ 프로그램 등록’으로 실행 파일이나 바로가기를 추가하세요. 호스트에 연결하면 설치할 수 있는 프로그램도 여기에 표시됩니다.";
+            return;
+        }
+        tile.TabStop = true;
+        tile.Invalidate();
+        var app = tile.App;
+        var local = tile.Local;
+        var release = app == null ? null : Platforms.Latest(app, TargetPlatform);
+        var launch = LaunchFirst(tile);
+        _primary.Text = _showHost ? "설명 / 이력" : launch ? "실행"
+            : app != null ? PackageAction(tile, release) : "편집";
+        _primary.Enabled = _showHost || launch || app == null || CanInstall(local, release);
+        var title = tile.Text;
+        if (_showHost)
+            title += "   ·   Win 10/11  " + ReleaseVersion(Platforms.Latest(app!, Platforms.Modern), "—") + "   ·   Win 7/8  " + ReleaseVersion(Platforms.Latest(app!, Platforms.Legacy), "—");
+        else
+        {
+            if (local != null) title += "   ·   설치 " + (local.InstalledVersion.Length > 0 ? local.InstalledVersion : "버전 미확인");
+            if (app != null) title += "   ·   배포 " + ReleaseVersion(release) + (release == null ? "" : "   ·   " + (local != null && tile.Target.Length == 0 ? tile.Caption : InstallStatus(local, release)));
+        }
+        _details.Text = title + (local == null ? "" : "\r\n" + (tile.Target.Length > 0 ? tile.Target : local.Path))
+            + (app == null ? "" : "\r\n" + Describe(app));
+    }
+
+    private static bool CanInstall(LocalProgram? local, AppRelease? release) => release != null && (release.IsArchive ||
+        release.Platform == Platforms.Current && (!Version.TryParse(local?.InstalledVersion, out _) || Platforms.Numeric(local!.InstalledVersion) <= Platforms.Numeric(release.Version)));
+
+    private static string PackageAction(ProgramTile tile, AppRelease? release) => release?.IsArchive == true ? "ZIP 다운로드"
+        : tile.Local == null ? "설치" : tile.HasUpdate && release?.Platform == Platforms.Current ? "업데이트" : "재설치";
+
+    private bool LaunchFirst(ProgramTile tile) => tile.Local != null && File.Exists(tile.Local.Path) && !(tile.HasUpdate && TargetPlatform == Platforms.Current);
+
+    private async Task PrimaryAsync()
+    {
+        if (_selected == null || _busy || _settingsOpen || !_primary.Enabled) return;
+        if (_showHost) ShowHistory();
+        else if (LaunchFirst(_selected)) Launch(_selected.Local!);
+        else if (_selected.App == null) EditLocal(_selected.Local);
+        else await InstallAsync();
+    }
+
+    private void PopulateActions()
+    {
+        foreach (var item in _actions.Items.Cast<ToolStripItem>().ToArray()) item.Dispose();
+        var tile = _selected!;
+        var local = tile.Local;
+        var app = tile.App;
+        if (local != null) _actions.Items.Add("실행", null, (_, _) => Launch(local)).Enabled = File.Exists(local.Path);
+        if (app != null)
+        {
+            if (!_showHost)
+            {
+                var release = Platforms.Latest(app, TargetPlatform);
+                _actions.Items.Add(PackageAction(tile, release), null, async (_, _) => await InstallAsync()).Enabled = CanInstall(local, release);
+                _actions.Items.Add("기존 설치 연결", null, async (_, _) => await LinkExistingAsync()).Enabled = TargetPlatform == Platforms.Current;
+            }
+            _actions.Items.Add("설명 / 이력", null, (_, _) => ShowHistory());
+            _actions.Items.Add("오프라인 설명", null, async (_, _) => await OpenDocumentationAsync(_showHost));
+        }
+        if (local != null)
+        {
+            _actions.Items.Add(new ToolStripSeparator());
+            _actions.Items.Add("편집", null, (_, _) => EditLocal(local));
+            _actions.Items.Add("설치 정보 새로고침", null, async (_, _) => await RefreshLocalAsync());
+            _actions.Items.Add("목록에서 제거", null, (_, _) => RemoveLocal(local));
+            _actions.Items.Add("프로그램 제거…", null, async (_, _) => await UninstallAsync(local));
+        }
     }
 
     private static string InstallStatus(LocalProgram? local, AppRelease release)
     {
         if (release.IsArchive) return "ZIP 다운로드 가능";
+        if (release.Platform != Platforms.Current) return "다른 Windows용";
         if (local is null) return "설치 가능";
         if (local.InstalledPlatform.Length > 0 && local.InstalledPlatform != release.Platform) return "다른 Windows용";
         if (!Version.TryParse(local.InstalledVersion, out _)) return "설치 버전 미확인";
@@ -328,17 +441,11 @@ internal sealed class MainForm : Form
 
     private static string ReleaseVersion(AppRelease? release, string missing = "배포본 없음") => release is null ? missing : release.Version + (release.IsPrerelease ? " · 시험판" : "");
 
-    private void ShowDetails()
-    {
-        var app = Selected<CatalogApp>(_catalog);
-        _details.Text = app is null ? _remote.Apps.Count == 0 && ActivePairing != null ? "호스트가 배포한 프로그램이 아직 없습니다. 호스트 PC의 ‘호스트 관리’에서 저장소를 선택하고 GitHub 동기화를 진행하세요." : "프로그램을 선택하면 설명과 변경 내역이 표시됩니다. 호스트 연결은 ‘설정 → 클라이언트 · 연결’에서 진행합니다." : Describe(app);
-    }
+    private static string Describe(CatalogApp app) => (app.GitHubRepository.Length > 0 ? "GitHub: " + app.GitHubRepository + "\r\n" : "") + app.Description + "\r\n\r\n" + string.Join("\r\n\r\n", app.Releases.OrderByDescending(r => Platforms.Numeric(r.Version)).ThenBy(r => r.Platform).Select(r => $"v{r.Version}  ·  {Platforms.Label(r.Platform)}{(r.IsPrerelease ? "  ·  시험판" : "")}{(r.IsArchive ? "  ·  ZIP 다운로드" : "")}  ·  {r.PublishedUtc.LocalDateTime:yyyy-MM-dd}\r\n{r.Notes}\r\n{r.FileName}  ({r.Size / 1048576d:N1} MB)"));
 
-    private static string Describe(CatalogApp app) => app.Name + "\r\n" + (app.GitHubRepository.Length > 0 ? "GitHub: " + app.GitHubRepository + "\r\n설치 파일과 설명은 요청할 때 호스트가 받아 전달합니다.\r\n" : "") + app.Description + "\r\n\r\n" + string.Join("\r\n\r\n", app.Releases.OrderByDescending(r => Platforms.Numeric(r.Version)).ThenBy(r => r.Platform).Select(r => $"v{r.Version}  ·  {Platforms.Label(r.Platform)}{(r.IsPrerelease ? "  ·  시험판" : "")}{(r.IsArchive ? "  ·  ZIP 다운로드" : "")}  ·  {r.PublishedUtc.LocalDateTime:yyyy-MM-dd}\r\n{r.Notes}\r\n{r.FileName}  ({r.Size / 1048576d:N1} MB)"));
-
-    private void ShowHostHistory()
+    private void ShowHistory()
     {
-        var app = Selected<CatalogApp>(_host);
+        var app = _selected?.App;
         if (app is null || _busy) return;
         using var dialog = new Form();
         Ui.BeginForm(dialog);
@@ -369,35 +476,81 @@ internal sealed class MainForm : Form
         Render();
     }
 
-    private void Launch(LocalProgram? program = null)
+    private void Launch(LocalProgram item)
     {
-        var item = program ?? Selected<LocalProgram>(_local);
-        if (_busy || item is null) return;
+        if (_busy) return;
         try { _state.Launch(item); _status.Text = item.Name + " 실행 요청 완료"; }
         catch (Exception ex) { ShowError(ex); }
     }
 
-    private void RemoveLocal()
+    private void RemoveLocal(LocalProgram item)
     {
-        var item = Selected<LocalProgram>(_local);
-        if (item is null || _busy) return;
-        if (MessageBox.Show(this, $"‘{item.Name}’을 관리 목록에서 제거할까요?\n설치된 프로그램과 바로가기 파일은 유지됩니다.", Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        try
-        {
-            var next = AppState.Clone(_state.Settings);
-            next.Programs.RemoveAll(p => p.Id == item.Id);
-            next.RecentProgramIds.RemoveAll(id => id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
-            _state.CommitSettings(next);
-            Render();
-        }
+        if (_busy) return;
+        if (MessageBox.Show(this, $"‘{item.Name}’을 관리 목록에서 제거할까요?\n설치된 프로그램과 바로가기 파일은 유지됩니다.", Program.DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        try { Forget(item); }
         catch (Exception ex) { ShowError(ex); }
     }
+
+    private void Forget(LocalProgram item)
+    {
+        var next = AppState.Clone(_state.Settings);
+        next.Programs.RemoveAll(p => p.Id == item.Id);
+        next.RecentProgramIds.RemoveAll(id => id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
+        _state.CommitSettings(next);
+        Render();
+    }
+
+    private Task<bool> UninstallAsync(LocalProgram local) => RunAsync("Windows 설치 정보 확인 중…", async token =>
+    {
+        var target = InstalledPrograms.Executable(local.Path);
+        var entry = await Task.Run(() => InstalledPrograms.Read().RemovalEntry(local, target), token);
+        token.ThrowIfCancellationRequested();
+        _cancel.Visible = false;
+        var command = entry == null ? null : InstalledPrograms.InteractiveUninstall(entry, target);
+        var info = (entry?.Name ?? local.Name) + " " + entry?.Version + "\n" + (target.Length > 0 ? target : local.Path);
+        var prompt = command == null ? "직접 제거할 설치를 확인하지 못했습니다. Windows의 ‘프로그램 및 기능’을 열까요?" : "이 PC에서 프로그램을 제거할까요?";
+        if (MessageBox.Show(this, info + "\n\n" + prompt, "프로그램 제거 · " + Program.DisplayName, MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        { _status.Text = "프로그램 제거를 취소했습니다."; return; }
+
+        _status.Text = "제거 창에서 작업을 완료하세요.";
+        if (command == null)
+        {
+            var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            using var panel = Process.Start(new ProcessStartInfo(Path.Combine(system, "control.exe"), "\"" + Path.Combine(system, "appwiz.cpl") + "\"") { UseShellExecute = true });
+            if (entry == null) { _status.Text = "Windows에서 제거한 뒤 필요하면 ‘목록에서 제거’를 선택하세요."; return; }
+            if (MessageBox.Show(this, info + "\n\nWindows에서 제거를 완료한 뒤 확인을 누르세요.", "설치 정보 확인", MessageBoxButtons.OKCancel) != DialogResult.OK)
+            { _status.Text = "제거 확인을 취소했습니다. 등록 정보는 유지됩니다."; return; }
+        }
+        else
+        {
+            try
+            {
+                using var process = Process.Start(command) ?? throw new InvalidOperationException("제거 프로그램을 시작하지 못했습니다.");
+                await Task.Run(() => process.WaitForExit());
+                if (process.ExitCode != 0) { _status.Text = $"제거가 완료되지 않았습니다 (종료 코드 {process.ExitCode}). 등록 정보는 유지됩니다."; return; }
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { _status.Text = "프로그램 제거를 취소했습니다."; return; }
+        }
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            if (InstalledPrograms.Removed(entry!, target))
+            {
+                Forget(local);
+                _status.Text = local.Name + " 제거 완료";
+                return;
+            }
+            await Task.Delay(500);
+        }
+        _status.Text = "Windows 설치 기록 또는 파일이 남아 있어 등록 정보를 유지합니다.";
+        Render();
+    });
 
     private Task<bool> RefreshLocalAsync() => RunAsync("이 PC의 설치 정보 확인 중…", async _ =>
     {
         await RefreshInstalledAsync();
         NotifyAppUpdates();
-        _status.Text = $"내 프로그램 {_state.Settings.Programs.Count}개 설치 정보 확인 완료";
+        _status.Text = $"프로그램 {_state.Settings.Programs.Count}개 설치 정보 확인 완료";
     });
 
     private async Task<bool> RefreshAsync(bool manual = true)
@@ -453,12 +606,16 @@ internal sealed class MainForm : Form
     {
         ShowManager();
         _platform.SelectedIndex = Platforms.Current == Platforms.Modern ? 0 : 1;
-        _catalogSearch.Clear();
-        _tabs.SelectedIndex = 1;
+        ShowPrograms();
+        _search.Clear();
         id ??= _appUpdates.FirstOrDefault().App?.Id;
-        foreach (DataGridViewRow row in _catalog.Rows)
-            if (row.Tag is CatalogApp app && app.Id == id) { _catalog.CurrentCell = row.Cells[0]; row.Selected = true; break; }
-        _status.Text = "설치 버전과 배포 버전을 확인한 뒤 ‘설치 / 업데이트’를 선택하세요.";
+        var target = _icons.Controls.OfType<ProgramTile>().FirstOrDefault(t => t.App?.Id == id && t.HasUpdate)
+            ?? _icons.Controls.OfType<ProgramTile>().FirstOrDefault(t => t.App?.Id == id);
+        if (id == null || target == null) { _status.Text = "배포 목록에서 해당 프로그램을 찾을 수 없습니다."; return; }
+        SelectTile(target);
+        _icons.ScrollControlIntoView(target);
+        target.Focus();
+        _status.Text = "설치 버전과 배포 버전을 확인한 뒤 ‘업데이트’를 선택하세요.";
     }
 
     private void NotifyAppUpdates()
@@ -565,7 +722,7 @@ internal sealed class MainForm : Form
     private async Task OpenDocumentationAsync(bool host)
     {
         if (_busy) return;
-        var selected = Selected<CatalogApp>(host ? _host : _catalog);
+        var selected = _selected?.App;
         if (selected is null) return;
         await RunAsync("호스트에서 오프라인 설명을 준비하는 중…", async token =>
         {
@@ -624,12 +781,12 @@ internal sealed class MainForm : Form
     private async Task LinkExistingAsync()
     {
         if (_busy) return;
-        var app = Selected<CatalogApp>(_catalog);
-        if (app is null) return;
+        var app = _selected?.App;
+        if (app is null || _showHost) return;
         if (TargetPlatform != Platforms.Current) { _status.Text = "이 PC에 맞는 대상 Windows를 선택하세요."; return; }
         await RunAsync("설치된 프로그램을 찾고 있습니다…", async _ =>
         {
-            var existing = _state.FindInstalled(app.Id, _fingerprint);
+            var existing = _selected?.Local ?? _state.FindInstalled(app.Id, _fingerprint);
             var detection = await Task.Run(() => InstalledPrograms.Read().Detect(app, existing));
             if (detection.Program is LocalProgram found)
             {
@@ -665,22 +822,23 @@ internal sealed class MainForm : Form
 
     private async Task InstallAsync()
     {
-        var selected = Selected<CatalogApp>(_catalog);
-        if (_busy || selected is null) return;
+        var selected = _selected?.App;
+        if (_busy || _showHost || selected is null) return;
         var release = Platforms.Latest(selected, TargetPlatform);
         if (release is null) { _status.Text = "선택한 Windows용 배포본이 없습니다."; return; }
         if (release.IsArchive)
         {
             var trial = release.IsPrerelease ? " · 시험판" : "";
-            if (MessageBox.Show(this, $"{selected.Name} {release.Version}{trial}\n{Platforms.Label(release.Platform)} · {release.Size / 1048576d:N1} MB\n\n이 배포본은 ZIP 압축 파일입니다. Program Manager는 파일만 다운로드하며 자동으로 설치, 압축 해제 또는 ‘내 프로그램’ 등록을 하지 않습니다.\n\nWindows 다운로드 폴더에 저장할까요?", "ZIP 다운로드 · " + Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            if (MessageBox.Show(this, $"{selected.Name} {release.Version}{trial}\n{Platforms.Label(release.Platform)} · {release.Size / 1048576d:N1} MB\n\n이 배포본은 ZIP 압축 파일입니다. Program Manager는 파일만 다운로드하며 자동으로 설치, 압축 해제 또는 실행 항목 등록을 하지 않습니다.\n\nWindows 다운로드 폴더에 저장할까요?", "ZIP 다운로드 · " + Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             await DownloadArchiveAsync(selected, release);
             return;
         }
         if (TargetPlatform != Platforms.Current) { _status.Text = "다른 Windows용 설치 파일입니다. 이 PC에 맞는 항목을 선택하세요."; return; }
-        var old = _state.FindInstalled(selected.Id, _fingerprint);
+        var old = _selected?.Local ?? _state.FindInstalled(selected.Id, _fingerprint);
         if (Version.TryParse(old?.InstalledVersion, out _) && Platforms.Numeric(old!.InstalledVersion) > Platforms.Numeric(release.Version))
         { _status.Text = "현재 설치 버전이 더 높습니다. 자동 다운그레이드는 진행하지 않습니다."; return; }
-        if (MessageBox.Show(this, $"{selected.Name} {release.Version}\n{Platforms.Label(release.Platform)} · {release.Size / 1048576d:N1} MB\n\n{release.Notes}\n\n다운로드 후 관리자 권한으로 설치 프로그램을 실행할까요?", "설치 / 업데이트 · " + Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+        var action = PackageAction(_selected!, release);
+        if (MessageBox.Show(this, $"{selected.Name} {release.Version}\n{Platforms.Label(release.Platform)} · {release.Size / 1048576d:N1} MB\n\n{release.Notes}\n\n다운로드 후 관리자 권한으로 설치 프로그램을 실행할까요?", action + " · " + Program.DisplayName, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
         await RunAsync("호스트에서 설치 파일 준비 / 다운로드 중…", async token =>
         {
             var info = ActivePairing ?? throw new InvalidOperationException("호스트 연결이 필요합니다.");
@@ -722,7 +880,7 @@ internal sealed class MainForm : Form
                 found.ReportedVersion = found.VersionConfirmed ? found.InstalledVersion : "";
                 found.InstalledVersion = confirmed;
                 SaveDetected(found, app, info.Fingerprint);
-                _status.Text = app.Name + " " + confirmed + " · 내 프로그램에 자동 등록했습니다." + (exit == 3010 ? " · Windows 재시작 필요" : "");
+                _status.Text = app.Name + " " + confirmed + " · 실행 항목을 자동 등록했습니다." + (exit == 3010 ? " · Windows 재시작 필요" : "");
             }
             else
             {
@@ -817,7 +975,7 @@ internal sealed class MainForm : Form
             var hasHost = ActivePairing != null;
             var appsOk = !hasHost || await RefreshAsync();
             var managerOk = await CheckManagerUpdateAsync(true);
-            if (!appsOk || !managerOk || _catalogWarning.Length > 0) _status.Text = "일부 업데이트를 확인하지 못했습니다. 배포 카탈로그의 안내와 연결 상태를 확인하세요.";
+            if (!appsOk || !managerOk || _catalogWarning.Length > 0) _status.Text = "일부 업데이트를 확인하지 못했습니다. 화면의 안내와 연결 상태를 확인하세요.";
             else _status.Text = (hasHost ? "업데이트 확인 완료" : "Program Manager 확인 완료 · 설치된 앱 확인은 호스트 연결이 필요합니다.")
                 + (UpdateCount > 0 ? $" · 업데이트 {UpdateCount}개: 트레이의 ‘업데이트’ 메뉴에서 선택하세요." : " · 새 업데이트 없음");
         }
@@ -954,14 +1112,14 @@ internal sealed class MainForm : Form
                 throw;
             }
             finally { LoadCatalogs(); Render(); }
-            if (newCache != null) _tabs.SelectedIndex = 1;
+            if (newCache != null) { ShowPrograms(); _search.Clear(); }
             _status.Text = newCache is null ? "설정 적용 완료" : $"호스트 연결 저장 완료 · 배포 앱 {newCache.Catalog.Apps.Count}개를 불러왔습니다.";
     }
 
     private async Task RestartHostAsync()
     {
         if (_server != null) { await _server.StopAsync(); _server.Dispose(); _server = null; }
-        if (!_state.Settings.HostEnabled) { _hostStatus.Text = "설정 → 일반에서 호스트 역할을 켜면 배포 목록을 관리할 수 있습니다."; return; }
+        if (!_state.Settings.HostEnabled) { _hostStatus = "설정 → 일반에서 호스트 역할을 켜면 배포 목록을 관리할 수 있습니다."; return; }
         _identity ??= await Task.Run(() => HostIdentity.LoadOrCreate(Path.Combine(_state.Root, "identity")));
         string githubStatus = "";
         if (_state.Settings.GitHubRepositories.Count > 0)
@@ -995,15 +1153,15 @@ internal sealed class MainForm : Form
             }
         };
         try { await server.StartAsync(_state.Settings.Port); _server = server; }
-        catch { server.Dispose(); _hostStatus.Text = "호스트 시작 실패 · 포트 사용 여부와 설정을 확인하세요."; throw; }
-        _hostStatus.Text = $"다른 PC에 배포할 앱을 선택하고 새 버전을 동기화합니다.\n호스트 실행 중 · {_state.Settings.AdvertisedHost}:{_state.Settings.Port} · 주소·계정·연결 코드는 ‘설정 → 호스트 · 배포’에서 관리합니다.{githubStatus}";
+        catch { server.Dispose(); _hostStatus = "호스트 시작 실패 · 포트 사용 여부와 설정을 확인하세요."; throw; }
+        _hostStatus = $"다른 PC에 배포할 앱을 선택하고 새 버전을 동기화합니다.\n호스트 실행 중 · {_state.Settings.AdvertisedHost}:{_state.Settings.Port} · 주소·계정·연결 코드는 ‘설정 → 호스트 · 배포’에서 관리합니다.{githubStatus}";
     }
 
     private async Task<bool> RunAsync(string message, Func<CancellationToken, Task> work, bool showErrors = true)
     {
         if (_busy) return false;
         _busy = true;
-        _tabs.Enabled = false;
+        _workspace.Enabled = _switch.Enabled = _register.Enabled = false;
         _operation = new CancellationTokenSource();
         _progress.Value = 0;
         _progress.Style = ProgressBarStyle.Marquee;
@@ -1019,7 +1177,7 @@ internal sealed class MainForm : Form
             _busy = false;
             if (!IsDisposed)
             {
-                _tabs.Enabled = true;
+                _workspace.Enabled = _switch.Enabled = _register.Enabled = true;
                 _progress.Visible = _cancel.Visible = false;
             }
         }
@@ -1040,8 +1198,7 @@ internal sealed class MainForm : Form
     {
         try
         {
-            var sections = new[] { "launch", "client", "host" };
-            var section = _tabs.SelectedIndex >= 0 && _tabs.SelectedIndex < sections.Length ? sections[_tabs.SelectedIndex] : "launch";
+            var section = _showHost ? "host" : "screens";
             Dialogs.ShowHtml(this, Path.Combine(AppContext.BaseDirectory, "guide.html"), section);
         }
         catch (Exception ex) { ShowError(ex); }
@@ -1058,7 +1215,7 @@ internal sealed class MainForm : Form
         {
             _disposed = true;
             _operation?.Cancel();
-            _hostPage.Dispose();
+            _actions.Dispose();
             _managerTimer.Dispose();
             _managerLifetime.Cancel();
             _cacheTimer.Dispose();

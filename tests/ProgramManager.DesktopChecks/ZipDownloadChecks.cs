@@ -38,16 +38,10 @@ internal static class ZipDownloadChecks
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         typeof(MainForm).GetField("_remote", flags)!.SetValue(form, new Catalog { Apps = [app] });
         typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
-        var catalog = (DataGridView)typeof(MainForm).GetField("_catalog", flags)!.GetValue(form)!;
+        var details = (TextBox)typeof(MainForm).GetField("_details", flags)!.GetValue(form)!;
         var action = Descendants(form).OfType<Button>().Single(button => button.Text == "ZIP 다운로드");
-        Assert(action.Enabled && Convert.ToString(catalog.Rows[0].Cells[2].Value)!.Contains("시험판") && Convert.ToString(catalog.Rows[0].Cells[3].Value) == "ZIP 다운로드 가능", "catalog identifies a trial ZIP as a download instead of an install/update");
-        using var cancel = new System.Windows.Forms.Timer { Interval = 10 };
-        cancel.Tick += (_, _) =>
-        {
-            var dialog = FindWindow("#32770", "ZIP 다운로드 · " + Program.DisplayName);
-            if (dialog != IntPtr.Zero) PostMessage(dialog, 0x0111, (IntPtr)2, IntPtr.Zero);
-        };
-        cancel.Start();
+        Assert(action.Enabled && details.Text.Contains("시험판") && details.Text.Contains("ZIP 다운로드 가능"), "catalog identifies a trial ZIP as a download instead of an install/update");
+        using var cancel = CancelDialog("ZIP 다운로드", 2);
         ((Task)typeof(MainForm).GetMethod("InstallAsync", flags)!.Invoke(form, null)!).GetAwaiter().GetResult();
         cancel.Stop();
         Assert(System.Text.Json.JsonSerializer.Serialize(state.Settings) == before, "cancelled ZIP warning leaves settings and registrations unchanged");
@@ -121,6 +115,21 @@ internal static class ZipDownloadChecks
         listener.Stop();
         return port;
     }
+
+    internal static System.Windows.Forms.Timer CancelDialog(string title, int command)
+    {
+        var timer = new System.Windows.Forms.Timer { Interval = 20 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = FindWindow("#32770", title + " · " + Program.DisplayName);
+            if (dialog != IntPtr.Zero && dialog == GetActiveWindow()) PostMessage(dialog, 0x0111, (IntPtr)command, IntPtr.Zero);
+        };
+        timer.Start();
+        return timer;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetActiveWindow();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string className, string windowName);

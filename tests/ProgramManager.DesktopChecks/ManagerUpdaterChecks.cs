@@ -86,26 +86,28 @@ internal static class ManagerUpdaterChecks
             Assert(!(bool)typeof(MainForm).GetField(field, flags)!.GetValue(form)!, field + " finishes");
         }
         form.Show(); Application.DoEvents(); WaitFor("_busy");
-        var tabs = (TabControl)typeof(MainForm).GetField("_tabs", flags)!.GetValue(form)!;
-        var localSearch = (TextBox)typeof(MainForm).GetField("_localSearch", flags)!.GetValue(form)!;
-        var catalogSearch = (TextBox)typeof(MainForm).GetField("_catalogSearch", flags)!.GetValue(form)!;
-        localSearch.Text = "local filter";
-        LayoutCheck.Descendants(tabs.TabPages[0]).OfType<Button>().Single(b => b.Text == "설치 정보 새로고침").PerformClick();
+        var search = (TextBox)typeof(MainForm).GetField("_search", flags)!.GetValue(form)!;
+        search.Text = "local filter";
+        var refresh = (Task<bool>)typeof(MainForm).GetMethod("RefreshLocalAsync", flags)!.Invoke(form, null)!;
         WaitFor("_busy");
-        Assert(((ToolStripStatusLabel)typeof(MainForm).GetField("_status", flags)!.GetValue(form)!).Text?.EndsWith("설치 정보 확인 완료") == true, "local refresh button completes its own action");
-        Assert(catalogRefreshes == 0 && state.Cache.CheckedUtc == default && localSearch.Text == "local filter", "local refresh preserves its filter and does not contact the host");
-        tabs.SelectedIndex = 1;
-        catalogSearch.Text = "Example";
-        LayoutCheck.Descendants(tabs.TabPages[1]).OfType<Button>().Single(b => b.Text == "목록 새로고침").PerformClick();
+        Assert(refresh.GetAwaiter().GetResult() && catalogRefreshes == 0 && state.Cache.CheckedUtc == default && search.Text == "local filter", "local refresh preserves its filter and does not contact the host");
+        search.Text = "Example";
+        LayoutCheck.Descendants(form).OfType<Button>().Single(b => b.Text == "새로고침").PerformClick();
         WaitFor("_busy");
-        Assert(catalogRefreshes == 1 && state.Cache.Catalog.Apps.Single().Id == "example" && catalogSearch.Text == "Example" && localSearch.Text == "local filter", "catalog refresh contacts the host and preserves both filters");
+        Assert(catalogRefreshes == 1 && state.Cache.Catalog.Apps.Single().Id == "example" && search.Text == "Example", "catalog refresh contacts the host and preserves the filter");
         var platform = (ComboBox)typeof(MainForm).GetField("_platform", flags)!.GetValue(form)!;
-        platform.SelectedIndex = 1 - platform.SelectedIndex;
-        typeof(MainForm).GetMethod("ShowAppUpdate", flags)!.Invoke(form, new object?[] { "example" });
-        Assert(catalogSearch.Text == "" && localSearch.Text == "local filter", "tray navigation clears only the catalog filter");
-        Assert(platform.Text == Platforms.Label(Platforms.Current) &&
-            LayoutCheck.Descendants(tabs.TabPages[1]).OfType<Button>().Single(b => b.Text == "설치 / 업데이트").Enabled,
-            "tray update selects the current Windows target and enables its installer");
+        foreach (var hidden in new[] { false, true })
+        {
+            if (hidden) form.Hide();
+            search.Text = "no-match";
+            platform.SelectedIndex = 1 - platform.SelectedIndex;
+            typeof(MainForm).GetMethod("ShowAppUpdate", flags)!.Invoke(form, new object?[] { "example" });
+            Application.DoEvents();
+            Assert(search.Text == "", "tray navigation clears the icon filter");
+            Assert(platform.Text == Platforms.Label(Platforms.Current), $"tray selects current Windows target; got {platform.SelectedIndex} '{platform.Text}'");
+            var primary = (Button)typeof(MainForm).GetField("_primary", flags)!.GetValue(form)!;
+            Assert(primary.Text == "설치" && primary.Enabled, $"tray update enables the installer; got '{primary.Text}', enabled={primary.Enabled}, parent={primary.Parent?.Enabled}");
+        }
         using var menu = new ContextMenuStrip(); form.PopulateTrayMenu(menu);
         menu.Items.Cast<ToolStripItem>().Single(i => i.Text == "업데이트 확인").PerformClick();
         form.PopulateTrayMenu(menu);

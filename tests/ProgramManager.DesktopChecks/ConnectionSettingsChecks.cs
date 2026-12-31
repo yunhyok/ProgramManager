@@ -40,14 +40,14 @@ internal static class ConnectionSettingsChecks
         }
         Apply();
         Assert(state.Pairing?.Fingerprint == pair.Fingerprint && state.Cache.Catalog.Apps.Count == 1, "applying a code persists the pairing and received catalog");
-        var grid = (DataGridView)typeof(MainForm).GetField("_catalog", flags)!.GetValue(form)!;
-        Assert(grid.Rows.Count == 1, "applying a code immediately populates the main catalog");
+        var grid = (FlowLayoutPanel)typeof(MainForm).GetField("_icons", flags)!.GetValue(form)!;
+        Assert(grid.Controls.Count == 2 && grid.Controls.OfType<ProgramTile>().Count(tile => tile.App != null) == 1, "applying a code immediately populates the main catalog");
         Assert(System.Text.Json.JsonSerializer.Serialize(state.Settings.Programs) == programs && state.Settings.GitHubOwner == original.GitHubOwner && state.Settings.GitHubTokenProtected == original.GitHubTokenProtected && state.Settings.GitHubRepositories.Count == 1, "connection changes preserve existing programs and GitHub settings");
         var before = File.ReadAllText(Path.Combine(state.Root, "settings.json"));
         change.NewPairing = "bad-code";
         try { Apply(); throw new Exception("Invalid pairing was saved"); }
         catch (InvalidDataException) { }
-        Assert(File.ReadAllText(Path.Combine(state.Root, "settings.json")) == before && grid.Rows.Count == 1, "failed connection leaves saved settings and list intact");
+        Assert(File.ReadAllText(Path.Combine(state.Root, "settings.json")) == before && grid.Controls.Count == 2 && grid.Controls.OfType<ProgramTile>().Count(tile => tile.App != null) == 1, "failed connection leaves saved settings and list intact");
         typeof(MainForm).GetField("_settingsOpen", flags)!.SetValue(form, true);
         var tray = (NotifyIcon)typeof(MainForm).GetField("_tray", flags)!.GetValue(form)!;
         var opening = new System.ComponentModel.CancelEventArgs();

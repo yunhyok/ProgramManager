@@ -3,6 +3,7 @@ using Microsoft.Win32.SafeHandles;
 using ProgramManager.Core;
 using System.Diagnostics;
 using System.Reflection;
+using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
@@ -39,6 +40,7 @@ internal sealed class InstalledPrograms
         public string Key = "", Name = "", Version = "", Location = "", Icon = "", Uninstall = "";
         /// <summary>When Windows last wrote the uninstall record (FILETIME); 0 when unknown.</summary>
         public long Stamp;
+        public bool WindowsInstaller;
     }
     internal readonly List<Entry> Entries = [];
     internal readonly List<string> Shortcuts = [];
@@ -69,7 +71,7 @@ internal sealed class InstalledPrograms
                         result.Entries.Add(new Entry
                         {
                             Key = hive + "|" + view + "|" + name, Name = Text("DisplayName"), Version = NumericVersion(Text("DisplayVersion")),
-                            Location = location.Length > 0 ? location : Text("Inno Setup: App Path").Trim(), Icon = Text("DisplayIcon"), Uninstall = Text("UninstallString"), Stamp = LastWrite(key)
+                            Location = location.Length > 0 ? location : Text("Inno Setup: App Path").Trim(), Icon = Text("DisplayIcon"), Uninstall = Text("UninstallString"), WindowsInstaller = key.GetValue("WindowsInstaller") is 1, Stamp = LastWrite(key)
                         });
                     }
                     catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
@@ -82,6 +84,71 @@ internal sealed class InstalledPrograms
         foreach (var folder in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.CommonDesktopDirectory })
             result.Shortcuts.AddRange(Files(Environment.GetFolderPath(folder), "*.lnk", 0));
         return result;
+    }
+
+    internal Entry? RemovalEntry(LocalProgram local, string target)
+    {
+        if (!SafeLocalPath(target) || HasReparsePoint(target) || SamePath(target, Application.ExecutablePath)) return null;
+        var matches = Entries.Where(e => SamePath(IconPath(e.Icon), target)
+            || Inside(target, e.Location) && (e.Key == local.InstallationKey || Name(e.Name) == Name(Path.GetFileNameWithoutExtension(target)))).ToArray();
+        if (matches.Length != 1 || local.InstallationKey.Length > 0 && matches[0].Key != local.InstallationKey) return null;
+        return matches[0];
+    }
+
+    internal static bool Removed(Entry entry, string target)
+    {
+        // Failed access is not evidence that Windows removed either the registration or the program.
+        var parts = entry.Key.Split('|');
+        if (parts.Length != 3 || parts[0] is not ("CurrentUser" or "LocalMachine") || parts[1] is not ("Registry32" or "Registry64")
+            || parts[2].Length == 0 || parts[2].Contains('\\')) return false;
+        using var root = RegistryKey.OpenBaseKey(parts[0] == "CurrentUser" ? RegistryHive.CurrentUser : RegistryHive.LocalMachine,
+            parts[1] == "Registry32" ? RegistryView.Registry32 : RegistryView.Registry64);
+        using var key = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + parts[2]);
+        if (key != null) return false;
+        try { File.GetAttributes(target); return false; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return true; }
+    }
+
+    internal static ProcessStartInfo? InteractiveUninstall(Entry entry, string target)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return null;
+        if (entry.WindowsInstaller)
+        {
+            if (!Guid.TryParseExact(entry.Key.Split('|').Last(), "B", out var product) || product == Guid.Empty) return null;
+            return new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe"), "/x " + product.ToString("B")) { UseShellExecute = true };
+        }
+        // Never replay arbitrary registry arguments. Other uninstallers go through Programs and Features.
+        var command = entry.Uninstall.Trim();
+        var path = command.StartsWith("\"", StringComparison.Ordinal) && command.EndsWith("\"", StringComparison.Ordinal) && command.Length > 2
+            ? command.Substring(1, command.Length - 2) : command.Any(char.IsWhiteSpace) ? "" : command;
+        if (!SafeLocalPath(path) || !SamePath(Path.GetDirectoryName(path)!, Path.GetDirectoryName(target)!)
+            || !Regex.IsMatch(Path.GetFileName(path), @"\Aunins\d{3}\.exe\z", RegexOptions.IgnoreCase) || HasReparsePoint(path)) return null;
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(path);
+            if (info.FileDescription != "Setup/Uninstall" || string.IsNullOrWhiteSpace(info.ProductName) || Name(info.ProductName!) != Name(entry.Name)) return null;
+            return new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path)! };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    private static bool SafeLocalPath(string value)
+    {
+        if (!Regex.IsMatch(value, @"\A[A-Za-z]:[\\/]") || value.IndexOf(':', 2) >= 0 || value.Any(char.IsControl) || value.IndexOfAny(['"', '%']) >= 0) return false;
+        return value.Substring(3).Split('\\', '/').All(s => s.Length > 0 && s.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+            && !s.EndsWith(".", StringComparison.Ordinal) && !s.EndsWith(" ", StringComparison.Ordinal));
+    }
+
+    private static bool HasReparsePoint(string path)
+    {
+        try
+        {
+            for (var current = path; current != null; current = Path.GetDirectoryName(current))
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return true; }
     }
 
     /// <summary>The state to record immediately before a setup program starts.</summary>
