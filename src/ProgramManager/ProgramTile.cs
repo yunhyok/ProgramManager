@@ -12,30 +12,56 @@ internal sealed class ProgramTile : Control
     internal static readonly Color Accent = Color.FromArgb(143, 193, 255);
     private static readonly Color[] Colors = [Color.FromArgb(71, 131, 204), Color.FromArgb(37, 148, 139),
         Color.FromArgb(135, 105, 192), Color.FromArgb(187, 101, 86), Color.FromArgb(51, 142, 187)];
-    public LocalProgram? Local { get; }
-    public CatalogApp? App { get; }
+    public LocalProgram? Local { get; private set; }
+    public CatalogApp? App { get; private set; }
     public string Target { get; }
-    public bool HasUpdate { get; }
-    public string Caption { get; }
-    private readonly bool _dim;
+    public bool HasUpdate { get; private set; }
+    public string Caption { get; private set; } = "";
     private Icon? _icon;
-    private bool _loaded, _hover;
+    private bool _dim, _loaded, _hover;
 
-    public ProgramTile(LocalProgram? local, CatalogApp? app, string target, bool update, string caption, bool host)
+    public ProgramTile(string target)
     {
-        Local = local;
-        App = app;
         Target = target;
-        HasUpdate = update;
-        Caption = caption;
-        Text = local?.Name ?? app!.Name;
-        _dim = !host && target.Length == 0;
         AccessibleRole = AccessibleRole.ListItem;
-        AccessibleName = Text + " · " + caption;
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         SetStyle(ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.StandardDoubleClick, true);
         TabStop = false;
+    }
+
+    public void Bind(LocalProgram? local, CatalogApp? app, bool update, string caption, bool host)
+    {
+        var versionChanged = Local?.InstalledVersion != local?.InstalledVersion;
+        if (versionChanged && _icon != null)
+        {
+            _icon.Dispose();
+            _icon = null;
+            _loaded = false;
+        }
+        Local = local;
+        App = app;
+        var name = local?.Name ?? app!.Name;
+        var dim = !host && Target.Length == 0;
+        if (!versionChanged && Text == name && Caption == caption && HasUpdate == update && _dim == dim) return;
+        Text = name;
+        HasUpdate = update;
+        Caption = caption;
+        _dim = dim;
+        AccessibleName = name + " · " + caption;
+        Invalidate();
+    }
+
+    private async Task LoadIconAsync(int size)
+    {
+        try
+        {
+            var icon = await Task.Run(() => Ui.ProgramIcon(Target, size));
+            if (IsDisposed) { icon?.Dispose(); return; }
+            _icon = icon;
+            Invalidate();
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or EntryPointNotFoundException) { }
     }
 
     protected override void OnFontChanged(EventArgs e)
@@ -89,8 +115,7 @@ internal sealed class ProgramTile : Control
         if (!_loaded && Target.Length > 0)
         {
             _loaded = true;
-            try { _icon = Ui.ProgramIcon(Target, size); }
-            catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or EntryPointNotFoundException) { }
+            _ = LoadIconAsync(size);
         }
         if (_icon != null) g.DrawIcon(_icon, icon);
         else

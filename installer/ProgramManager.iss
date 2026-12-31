@@ -4,7 +4,7 @@
 #endif
 #define AppName "Program Manager"
 #ifndef AppVersion
-  #define AppVersion "0.7.0"
+  #define AppVersion "0.7.1"
 #endif
 #define AppExe "ProgramManager.exe"
 #ifdef Legacy

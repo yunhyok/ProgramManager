@@ -85,7 +85,7 @@ internal static class ManagerUpdaterChecks
             while ((bool)typeof(MainForm).GetField(field, flags)!.GetValue(form)! && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
             Assert(!(bool)typeof(MainForm).GetField(field, flags)!.GetValue(form)!, field + " finishes");
         }
-        form.Show(); Application.DoEvents(); WaitFor("_busy");
+        DesktopCheckRunner.ShowAndWaitForStartup(form);
         var search = (TextBox)typeof(MainForm).GetField("_search", flags)!.GetValue(form)!;
         search.Text = "local filter";
         var refresh = (Task<bool>)typeof(MainForm).GetMethod("RefreshLocalAsync", flags)!.Invoke(form, null)!;
@@ -118,8 +118,71 @@ internal static class ManagerUpdaterChecks
         Assert(CatalogRules.Version(((ManagerUpdate)typeof(MainForm).GetField("_managerUpdate", flags)!.GetValue(form)!).Release.Version) == CatalogRules.Version("0.10.0"), "new self version remains selectable without starting installation");
         var tray = (NotifyIcon)typeof(MainForm).GetField("_tray", flags)!.GetValue(form)!;
         Assert(tray.Text.Contains("업데이트 1개") && tray.Icon != form.Icon, "self updates share the badge and count");
+        CheckStartup(root, server, settings.PairingProtected, store.Read(), interrupt: false);
+        CheckStartup(root, server, settings.PairingProtected, store.Read(), interrupt: true);
         Task.Run(server.StopAsync).GetAwaiter().GetResult();
         Console.WriteLine("PASS: single tray check fetches app and Manager catalogs through pinned host; no automatic installer download");
+    }
+
+    private static void CheckStartup(string root, CatalogServer server, string pairing, Catalog cached, bool interrupt)
+    {
+        var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.RefreshCatalogAsync = _ => { requested.TrySetResult(true); return response.Task; };
+        var state = new AppState(Path.Combine(root, interrupt ? "startup-interrupt" : "startup-client"));
+        state.Settings.PairingProtected = pairing;
+        state.Settings.ManagerAutoCheck = false;
+        var harmless = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "rundll32.exe");
+        state.Settings.Programs.Add(new LocalProgram { Name = "Example 로컬", Path = harmless });
+        cached.Apps.Single().Name = "Example cached";
+        state.Cache = new CachedCatalog { Catalog = cached, Fingerprint = state.Pairing!.Fingerprint, CheckedUtc = DateTimeOffset.UtcNow.AddHours(-1) };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var form = new MainForm(state, false);
+        T Field<T>(string name) => (T)typeof(MainForm).GetField(name, flags)!.GetValue(form)!;
+        void WaitUntil(Func<bool> done)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            while (!done() && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
+            Assert(done(), "startup refresh finishes in time");
+        }
+        var search = Field<TextBox>("_search");
+        var icons = Field<FlowLayoutPanel>("_icons");
+        var menu = Field<ContextMenuStrip>("_actions");
+        var interactive = false;
+        form.Shown += (_, _) => interactive = search.Enabled && !Field<bool>("_busy") && icons.Controls.Count == 2;
+        try
+        {
+            form.Show();
+            WaitUntil(() => requested.Task.IsCompleted);
+            Assert(interactive && search.Focus() && !Field<bool>("_busy"), "search and cached icons work during startup and while the host is waiting");
+            if (interrupt)
+            {
+                var refresh = (Task<bool>)typeof(MainForm).GetMethod("RefreshLocalAsync", flags)!.Invoke(form, null)!;
+                WaitUntil(() => refresh.IsCompleted);
+                Assert(refresh.GetAwaiter().GetResult() && Field<Task>("_automaticTask").IsCompleted && state.Cache.Catalog == cached && search.Enabled, "manual refresh preempts a waiting server without losing the cache");
+                return;
+            }
+            search.Text = "로컬";
+            Assert(icons.Controls.Count == 1 && icons.Controls[0].Text == "Example 로컬", "Korean filtering works before the first catalog reply");
+            search.Text = "example";
+            var local = icons.Controls.OfType<ProgramTile>().Single(t => t.Local != null);
+            var cachedTile = icons.Controls.OfType<ProgramTile>().Single(t => t.App?.Name == "Example cached");
+            Assert(local.Focus() && Field<Button>("_primary").Enabled, "local program is available before network response");
+            Field<Button>("_primary").PerformClick();
+            Assert(state.RecentPrograms.Single().Id == local.Local!.Id, "launch works while the host is waiting");
+            typeof(ProgramTile).GetMethod("OnMouseDown", flags)!.Invoke(cachedTile, new object[] { new MouseEventArgs(MouseButtons.Right, 1, 10, 10, 0) });
+            menu.Show(cachedTile, new Point(10, 10));
+            Application.DoEvents();
+            Assert(menu.Visible && Field<ProgramTile>("_selected") == cachedTile && menu.Items.Cast<ToolStripItem>().Any(i => i.Text == "설치" && i.Enabled), "right click operates on the cached icon during refresh");
+            response.SetResult("");
+            WaitUntil(() => Field<Task>("_automaticTask").IsCompleted);
+            Assert(menu.Visible && !cachedTile.IsDisposed, "automatic refresh does not dismiss an open context menu");
+            menu.Close();
+            WaitUntil(() => cachedTile.App?.Name == "Example");
+            Assert(search.Text == "example" && Field<ProgramTile>("_selected") == cachedTile && search.Enabled && state.RecentPrograms.Single().Id == local.Local!.Id, "fresh metadata preserves the search, selected icon and recent launch");
+        }
+        finally { response.TrySetResult(""); }
+        Console.WriteLine("PASS: local and cached icons accept input before a delayed catalog reply");
     }
 
     private static async Task DownloadCheck(string root)

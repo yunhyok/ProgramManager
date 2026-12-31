@@ -72,6 +72,17 @@ internal static class DesktopCheckRunner
         }
     }
 
+    internal static void ShowAndWaitForStartup(MainForm form)
+    {
+        form.Show();
+        Application.DoEvents();
+        var task = (Task)typeof(MainForm).GetField("_automaticTask", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!task.IsCompleted && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
+        Assert(task.IsCompleted, "startup inventory finishes");
+        task.GetAwaiter().GetResult();
+    }
+
     private static void CheckCatalogScrolling(MainForm form, BindingFlags flags)
     {
         var icons = (FlowLayoutPanel)typeof(MainForm).GetField("_icons", flags)!.GetValue(form)!;
@@ -122,9 +133,7 @@ internal static class DesktopCheckRunner
         var install = Field<Button>("_primary");
         var switchRole = Field<Button>("_switch");
         var menu = Field<ContextMenuStrip>("_actions");
-        form.Show(); Application.DoEvents();
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (Field<bool>("_busy") && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
+        ShowAndWaitForStartup(form);
         Assert(!Field<bool>("_busy") && !switchRole.Visible && !LayoutCheck.Descendants(form).Any(c => c is TabControl or DataGridView), "client has one icon surface, without tabs or host controls");
         state.Settings.HostEnabled = true;
         var local = new LocalProgram { Name = "Local entry", Path = Application.ExecutablePath, InstalledVersion = "1.0", InstalledPlatform = Platforms.Current };
@@ -171,7 +180,7 @@ internal static class DesktopCheckRunner
         using (ZipDownloadChecks.CancelDialog("프로그램 제거", 7))
         {
             menu.Items.Cast<ToolStripItem>().Single(i => i.Text == "프로그램 제거…").PerformClick();
-            deadline = DateTime.UtcNow.AddSeconds(20);
+            var deadline = DateTime.UtcNow.AddSeconds(20);
             while (Field<bool>("_busy") && DateTime.UtcNow < deadline) { Application.DoEvents(); Thread.Sleep(1); }
         }
         Assert(!Field<bool>("_busy") && Field<ToolStripStatusLabel>("_status").Text == "프로그램 제거를 취소했습니다." && JsonSerializer.Serialize(state.Settings) == beforeCancel, "cancelling reinstall and removal leaves registrations and recent history intact");
@@ -247,16 +256,12 @@ internal static class DesktopCheckRunner
         state.SaveCache();
         JsonFiles.Write(Path.Combine(state.Root, "repository", "catalog.json"), sampleCatalog);
         using var form = new MainForm(state, false);
-        form.Show();
-        Application.DoEvents();
-        var startupDeadline = DateTime.UtcNow.AddSeconds(20);
-        var busyField = typeof(MainForm).GetField("_busy", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        while ((bool)busyField.GetValue(form)! && DateTime.UtcNow < startupDeadline) { Application.DoEvents(); Thread.Sleep(1); }
-        Assert(!(bool)busyField.GetValue(form)!, "startup inventory finishes before populated layout inspection");
+        ShowAndWaitForStartup(form);
         state.Settings.HostEnabled = true; // Include host layout without opening a real listener.
-        typeof(MainForm).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(form, null);
-        layout?.Prepare(form);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainForm).GetMethod("LoadCatalogs", flags)!.Invoke(form, new object?[] { null });
+        typeof(MainForm).GetMethod("Render", flags)!.Invoke(form, null);
+        layout?.Prepare(form);
         var switchRole = (Button)typeof(MainForm).GetField("_switch", flags)!.GetValue(form)!;
         if (layout != null) CheckCatalogScrolling(form, flags);
         typeof(MainForm).GetField("_remote", flags)!.SetValue(form, sampleCatalog);

@@ -50,7 +50,7 @@ internal static class InstalledProgramsChecks
             var previous = state.SaveProgram(new LocalProgram { Name = "My custom name", Path = shortcut, InstalledVersion = "1.0" });
             var previousBytes = File.ReadAllBytes(previous.Path);
             using var form = new MainForm(state, false);
-            form.Show(); Application.DoEvents(); PumpUntil(() => !(bool)typeof(MainForm).GetField("_busy", Flags)!.GetValue(form)!);
+            DesktopCheckRunner.ShowAndWaitForStartup(form);
             typeof(MainForm).GetField("_remote", Flags)!.SetValue(form, new Catalog { Apps = [app] });
             typeof(MainForm).GetField("_fingerprint", Flags)!.SetValue(form, new string('A', 64));
             detected = inventory.Find(app, null, out _)!;
@@ -85,7 +85,7 @@ internal static class InstalledProgramsChecks
             var stale = AppState.Clone(saved); stale.InstalledVersion = "0.0.1"; state.SaveProgram(stale);
             var fileVersion = InstalledPrograms.FileVersion(executable);
             app.Releases[0].Version = fileVersion;
-            var refresh = (Task)typeof(MainForm).GetMethod("RefreshInstalledAsync", Flags)!.Invoke(form, null)!;
+            var refresh = (Task)typeof(MainForm).GetMethod("RefreshInstalledAsync", Flags)!.Invoke(form, new object[] { CancellationToken.None })!;
             PumpUntil(() => refresh.IsCompleted); refresh.GetAwaiter().GetResult();
             Assert(state.Settings.Programs[0].InstalledVersion == fileVersion, "refresh replaces a stale record with actual executable version metadata: actual=" + state.Settings.Programs[0].InstalledVersion + ", expected=" + fileVersion);
             form.PopulateTrayMenu(menu);

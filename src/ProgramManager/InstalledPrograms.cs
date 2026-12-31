@@ -317,7 +317,7 @@ internal sealed class InstalledPrograms
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return ""; }
     }
 
-    private string Target(string path)
+    internal string Target(string path)
     {
         if (!_targets.TryGetValue(path, out var executable)) _targets[path] = executable = Executable(path);
         return executable;
@@ -345,8 +345,8 @@ internal sealed class InstalledPrograms
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return ""; }
     }
     public static bool SameVersion(string left, string right) => Version.TryParse(left, out _) && Version.TryParse(right, out _) && Platforms.Numeric(left) == Platforms.Numeric(right);
-    public static bool IsUpdate(LocalProgram program, AppRelease release) => !release.IsArchive && program.InstalledPlatform == Platforms.Current && release.Platform == Platforms.Current
-        && Executable(program.Path).Length > 0 && Version.TryParse(program.InstalledVersion, out _)
+    public static bool IsUpdate(LocalProgram program, AppRelease release, string? target = null) => !release.IsArchive && program.InstalledPlatform == Platforms.Current && release.Platform == Platforms.Current
+        && (target ?? Executable(program.Path)).Length > 0 && Version.TryParse(program.InstalledVersion, out _)
         && Platforms.Numeric(program.InstalledVersion) < Platforms.Numeric(release.Version);
     public static bool ConfirmsInstall(LocalProgram? program, AppRelease release, int exitCode) => !release.IsArchive && (exitCode == 0 || exitCode == 3010) && release.Platform == Platforms.Current
         && program != null && Executable(program.Path).Length > 0 && Version.TryParse(program.InstalledVersion, out _)

@@ -26,7 +26,8 @@ internal sealed class MainForm : Form
     private readonly FlowLayoutPanel _clientBar, _hostBar;
     private readonly Button _register, _switch, _primary, _more;
     private ProgramTile? _selected;
-    private bool _showHost;
+    private InstalledPrograms _inventory = new();
+    private bool _showHost, _renderPending;
     private string _hostStatus = "호스트 기능을 켜면 다른 PC에 프로그램을 배포할 수 있습니다.";
     private readonly ToolStripStatusLabel _status = new("준비");
     private readonly ToolStripProgressBar _progress = new() { Visible = false, Maximum = 100, Width = 150 };
@@ -44,7 +45,8 @@ internal sealed class MainForm : Form
     private ManagerUpdate? _managerUpdate;
     private bool _checkingManager, _checkingUpdates;
     private string _catalogWarning = "";
-    private CancellationTokenSource? _operation;
+    private CancellationTokenSource? _operation, _automatic;
+    private Task _automaticTask = Task.CompletedTask;
     private bool _busy, _quitting, _settingsOpen, _disposed;
 
     public MainForm(AppState state, bool startInTray)
@@ -165,6 +167,12 @@ internal sealed class MainForm : Form
             PopulateActions();
             e.Cancel = false;
         };
+        _actions.Closed += (_, _) =>
+        {
+            if (!_renderPending || _disposed) return;
+            _renderPending = false;
+            BeginInvoke(new Action(Render));
+        };
         _icons.DragEnter += (_, e) => e.Effect = !_showHost && !_busy && e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         _icons.DragDrop += (_, e) =>
         {
@@ -193,22 +201,21 @@ internal sealed class MainForm : Form
         Shown += async (_, _) =>
         {
             if (startInTray) Hide();
-            await RunAsync("시작 중…", async _ => { LoadCatalogs(); await RestartHostAsync(); LoadCatalogs(); await RefreshInstalledAsync(); CleanupTemporaryFiles(false); });
-            if (IsDisposed || _quitting) return;
-            if (_state.Settings.AppAutoCheck && ActivePairing != null) await RefreshAsync(false);
+            _automaticTask = RefreshAutomaticallyAsync(startup: true);
+            await _automaticTask;
             if (IsDisposed || _quitting) return;
             ShowManagerUpdateResult();
             if (_state.Settings.ManagerAutoCheck) await CheckManagerUpdateAsync(false);
         };
-        _cacheTimer.Tick += async (_, _) =>
+        _cacheTimer.Tick += (_, _) =>
         {
-            if (_busy || _settingsOpen || _checkingUpdates) return;
-            CleanupTemporaryFiles(false);
-            if (_state.Settings.AppAutoCheck && ActivePairing != null) await RefreshAsync(false);
+            if (_busy || _settingsOpen || _checkingUpdates || _automatic != null) return;
+            _automaticTask = RefreshAutomaticallyAsync(startup: false);
         };
         _cacheTimer.Start();
         _managerTimer.Tick += async (_, _) => { if (!_settingsOpen && !_checkingUpdates && _state.Settings.ManagerAutoCheck) await CheckManagerUpdateAsync(false); };
         _managerTimer.Start();
+        if (!_state.Settings.HostEnabled) LoadCatalogs();
         Render();
         ResumeLayout(true);
     }
@@ -249,11 +256,10 @@ internal sealed class MainForm : Form
     }
 
     private string TargetPlatform => _platform.SelectedIndex == 0 ? Platforms.Modern : Platforms.Legacy;
-    private static bool Matches(string name, TextBox search) => name.IndexOf(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase) >= 0;
 
-    private void LoadCatalogs()
+    private void LoadCatalogs(Catalog? published = null)
     {
-        _published = _state.Store.Read();
+        _published = _state.Settings.HostEnabled ? published ?? _state.Store.Read() : new Catalog();
         var pair = ActivePairing;
         _fingerprint = pair?.Fingerprint ?? "";
         _remote = _state.Pairing is null && _state.Settings.HostEnabled ? _published : pair != null && _state.Cache.Fingerprint == pair.Fingerprint ? _state.Cache.Catalog : new Catalog();
@@ -271,7 +277,6 @@ internal sealed class MainForm : Form
 
     private void Render()
     {
-        if (_actions.Visible) _actions.Close();
         _showHost &= _state.Settings.HostEnabled;
         _switch.Visible = _state.Settings.HostEnabled;
         _register.Visible = !_showHost;
@@ -280,6 +285,8 @@ internal sealed class MainForm : Form
         _clientBar.Visible = !_showHost;
         _hostBar.Visible = _showHost;
 
+        var filter = (_showHost ? _hostSearch : _search).Text.Trim();
+        bool Matches(string name) => name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
         var programs = _state.Settings.Programs;
         var apps = _remote.Apps.ToDictionary(a => a.Id);
         var linked = new HashSet<string>();
@@ -291,26 +298,26 @@ internal sealed class MainForm : Form
             if (local.HostFingerprint == _fingerprint && apps.TryGetValue(local.CatalogId, out app))
             {
                 linked.Add(app.Id);
-                if (Platforms.Latest(app, Platforms.Current) is AppRelease release && InstalledPrograms.IsUpdate(local, release))
+                if (Platforms.Latest(app, Platforms.Current) is AppRelease release && InstalledPrograms.IsUpdate(local, release, _inventory.Target(local.Path)))
                     _appUpdates.Add((local, app, release));
             }
-            if (!_showHost && (Matches(local.Name, _search) || app != null && Matches(app.Name, _search))) items.Add((local, app));
+            if (!_showHost && (Matches(local.Name) || app != null && Matches(app.Name))) items.Add((local, app));
         }
         foreach (var app in _showHost ? _published.Apps : _remote.Apps)
-            if ((_showHost || !linked.Contains(app.Id)) && Matches(app.Name, _showHost ? _hostSearch : _search)) items.Add((null, app));
+            if ((_showHost || !linked.Contains(app.Id)) && Matches(app.Name)) items.Add((null, app));
 
+        // Keep a menu and its target stable until the user finishes the click.
+        if (_actions.Visible) { _renderPending = true; return; }
         var previous = _selected;
         var hadFocus = _icons.ContainsFocus;
         _icons.SuspendLayout();
-        var previousTiles = _icons.Controls.Cast<Control>().ToArray();
-        _icons.Controls.Clear();
-        foreach (var control in previousTiles) control.Dispose();
-        _selected = null;
-        _icons.AutoScrollPosition = Point.Empty;
+        static (bool, string) Key(LocalProgram? local, CatalogApp? app) => (local != null, local?.Id ?? app!.Id);
+        var previousTiles = _icons.Controls.OfType<ProgramTile>().ToDictionary(t => Key(t.Local, t.App));
+        var position = 0;
         foreach (var (local, app) in items.OrderBy(i => i.Local == null).ThenBy(i => i.Local?.Name ?? i.App!.Name))
         {
             var release = app == null ? null : Platforms.Latest(app, TargetPlatform);
-            var target = local == null ? "" : InstalledPrograms.Executable(local.Path);
+            var target = local == null ? "" : _inventory.Target(local.Path);
             var update = local != null && _appUpdates.Any(u => u.Program == local);
             string caption;
             if (_showHost) caption = $"배포본 {app!.Releases.Count}개";
@@ -318,21 +325,36 @@ internal sealed class MainForm : Form
             else if (target.Length == 0) caption = "경로 확인 필요";
             else if (update) caption = "업데이트 가능";
             else caption = local.InstalledVersion.Length > 0 ? "v" + local.InstalledVersion : "등록됨";
-            var tile = new ProgramTile(local, app, target, update, caption, _showHost) { ContextMenuStrip = _actions };
-            tile.GotFocus += (_, _) => SelectTile(tile);
-            tile.DoubleClick += async (_, _) => { if (tile.Local != null && File.Exists(tile.Local.Path)) Launch(tile.Local); else await PrimaryAsync(); };
-            _icons.Controls.Add(tile);
+            var key = Key(local, app);
+            if (previousTiles.TryGetValue(key, out var tile) && tile.Target == target)
+                previousTiles.Remove(key);
+            else
+            {
+                tile = new ProgramTile(target) { ContextMenuStrip = _actions };
+                tile.GotFocus += (_, _) => SelectTile(tile);
+                tile.DoubleClick += async (_, _) => { if (tile.Local != null && File.Exists(tile.Local.Path)) Launch(tile.Local); else await PrimaryAsync(); };
+            }
+            tile.Bind(local, app, update, caption, _showHost);
+            if (tile.Parent == null) _icons.Controls.Add(tile);
+            if (_icons.Controls[position] != tile) _icons.Controls.SetChildIndex(tile, position);
+            position++;
         }
+        foreach (var tile in previousTiles.Values) tile.Dispose();
         _icons.ResumeLayout(true);
         var tiles = _icons.Controls.OfType<ProgramTile>();
         var selected = tiles.FirstOrDefault(t => previous?.Local != null && t.Local?.Id == previous.Local.Id)
             ?? tiles.FirstOrDefault(t => previous?.App != null && t.App?.Id == previous.App.Id) ?? tiles.FirstOrDefault();
         SelectTile(selected);
-        if (selected != null)
+        if (selected != null && selected != previous)
         {
             if (hadFocus) selected.Focus();
             _icons.ScrollControlIntoView(selected);
         }
+        UpdateSummary();
+    }
+
+    private void UpdateSummary()
+    {
         var updates = UpdateCount;
         if (_tray != null)
         {
@@ -340,7 +362,7 @@ internal sealed class MainForm : Form
             _tray.Text = Program.DisplayName + (updates > 0 ? " · 업데이트 " + updates + "개" : "");
         }
         _summary.Text = _showHost ? $"배포 프로그램 {_published.Apps.Count}개   ·   저장소 {_state.Settings.GitHubRepositories.Count}개"
-            : $"등록 {programs.Count}개   ·   배포 {_remote.Apps.Count}개   ·   업데이트 {updates}개";
+            : $"등록 {_state.Settings.Programs.Count}개   ·   배포 {_remote.Apps.Count}개   ·   업데이트 {updates}개";
         _connection.Text = _state.Settings.HostEnabled && _state.Pairing is null ? "배포 접속 정보와 연결 코드  ·  설정 → 호스트 · 배포"
             : _fingerprint.Length == 0 ? "호스트 미연결  ·  ‘연결 설정’에서 호스트가 제공한 연결 코드를 등록하세요."
             : (_state.Pairing is { } pair ? $"호스트 {pair.Host}:{pair.Port}" : "호스트") + "   ·   " + (_state.Cache.CheckedUtc == default ? "목록 확인 전" : $"마지막 확인 {_state.Cache.CheckedUtc.LocalDateTime:g}");
@@ -350,7 +372,7 @@ internal sealed class MainForm : Form
 
     private void SelectTile(ProgramTile? tile)
     {
-        if (_selected != null && _selected != tile) { _selected.TabStop = false; _selected.Invalidate(); }
+        if (_selected is { IsDisposed: false } && _selected != tile) { _selected.TabStop = false; _selected.Invalidate(); }
         _selected = tile;
         _more.Enabled = tile != null;
         if (tile == null)
@@ -472,7 +494,9 @@ internal sealed class MainForm : Form
 
     private void SaveLocal(LocalProgram item)
     {
+        _automatic?.Cancel();
         _state.SaveProgram(item);
+        _inventory = new InstalledPrograms();
         Render();
     }
 
@@ -494,6 +518,7 @@ internal sealed class MainForm : Form
     private void Forget(LocalProgram item)
     {
         var next = AppState.Clone(_state.Settings);
+        _automatic?.Cancel();
         next.Programs.RemoveAll(p => p.Id == item.Id);
         next.RecentProgramIds.RemoveAll(id => id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
         _state.CommitSettings(next);
@@ -546,45 +571,92 @@ internal sealed class MainForm : Form
         Render();
     });
 
-    private Task<bool> RefreshLocalAsync() => RunAsync("이 PC의 설치 정보 확인 중…", async _ =>
+    private Task<bool> RefreshLocalAsync() => RunAsync("이 PC의 설치 정보 확인 중…", async token =>
     {
-        await RefreshInstalledAsync();
+        await RefreshInstalledAsync(token);
         NotifyAppUpdates();
         _status.Text = $"프로그램 {_state.Settings.Programs.Count}개 설치 정보 확인 완료";
     });
 
-    private async Task<bool> RefreshAsync(bool manual = true)
+    private async Task RefreshAutomaticallyAsync(bool startup)
     {
-        return await RunAsync("호스트에서 GitHub 최신 배포 목록 확인 중…", async token =>
+        using var cancel = new CancellationTokenSource();
+        _automatic = cancel;
+        var token = cancel.Token;
+        var fetching = false;
+        try
         {
-            _published = await Task.Run(() => _state.Store.Read(), token);
-            var info = ActivePairing;
-            if (info is null) { await RefreshInstalledAsync(); _status.Text = "호스트 미연결 · 설정 → 클라이언트 · 연결에서 호스트가 준 코드를 등록하세요."; return; }
-            using var client = new CatalogClient(info);
-            var catalog = await client.FetchCatalogAsync(token, refreshCatalog: true);
-            _state.Cache = new CachedCatalog { Catalog = catalog, CheckedUtc = DateTimeOffset.UtcNow, Fingerprint = info.Fingerprint };
-            _state.SaveCache();
-            _remote = catalog;
-            _catalogWarning = client.RefreshWarning;
-            _published = _state.Store.Read();
-            _fingerprint = info.Fingerprint;
-            await RefreshInstalledAsync();
-            NotifyAppUpdates();
-            _status.Text = _catalogWarning.Length > 0 ? _catalogWarning : _remote.Apps.Count == 0 ? "호스트 연결 성공 · 배포 앱 0개. 호스트에서 저장소 선택을 확인하세요." : $"배포 목록 {_remote.Apps.Count}개 확인 완료";
-        }, showErrors: manual);
+            if (startup && _state.Settings.HostEnabled)
+            {
+                var published = await Task.Run(_state.Store.Read);
+                if (IsDisposed || _quitting) return;
+                await RestartHostAsync();
+                if (IsDisposed || _quitting) return;
+                LoadCatalogs(published);
+                Render();
+            }
+            if (startup) await RefreshInstalledAsync(token);
+            await Task.Run(() => CleanupTemporaryFiles(false), token);
+            token.ThrowIfCancellationRequested();
+            if (!_state.Settings.AppAutoCheck || ActivePairing is null) return;
+            fetching = true;
+            _status.Text = "호스트에서 새 배포 목록 확인 중…";
+            await RefreshCatalogAsync(token);
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            if (!IsDisposed && !_busy && !_quitting && fetching) _status.Text = "자동 확인을 취소했습니다.";
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed || _quitting) return;
+            _status.Text = "자동 확인 실패 · 기존 프로그램은 계속 실행할 수 있습니다.";
+            if (startup && !fetching) ShowError(ex);
+        }
+        finally { _automatic = null; }
     }
 
-    private async Task RefreshInstalledAsync()
+    private Task StopAutomaticRefreshAsync()
     {
+        _automatic?.Cancel();
+        return _automaticTask;
+    }
+
+    private Task<bool> RefreshAsync() => RunAsync("호스트에서 GitHub 최신 배포 목록 확인 중…", RefreshCatalogAsync);
+
+    private async Task RefreshCatalogAsync(CancellationToken token)
+    {
+        var info = ActivePairing;
+        if (info is null) { await RefreshInstalledAsync(token); _status.Text = "호스트 미연결 · 설정 → 클라이언트 · 연결에서 호스트가 준 코드를 등록하세요."; return; }
+        using var client = new CatalogClient(info);
+        var catalog = await client.FetchCatalogAsync(token, refreshCatalog: true);
+        token.ThrowIfCancellationRequested();
+        _state.Cache = new CachedCatalog { Catalog = catalog, CheckedUtc = DateTimeOffset.UtcNow, Fingerprint = info.Fingerprint };
+        await Task.Run(_state.SaveCache);
+        token.ThrowIfCancellationRequested();
+        _remote = catalog;
+        _catalogWarning = client.RefreshWarning;
+        _fingerprint = info.Fingerprint;
+        await RefreshInstalledAsync(token);
+        NotifyAppUpdates();
+        _status.Text = _catalogWarning.Length > 0 ? _catalogWarning : _remote.Apps.Count == 0 ? "호스트 연결 성공 · 배포 앱 0개. 호스트에서 저장소 선택을 확인하세요." : $"배포 목록 {_remote.Apps.Count}개 확인 완료";
+    }
+
+    private async Task RefreshInstalledAsync(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
         var programs = AppState.Clone(_state.Settings.Programs);
         var catalog = _remote;
         var fingerprint = _fingerprint;
+        var metadata = new Dictionary<string, LocalProgram>();
+        var moved = new List<LocalProgram>();
         var detected = await Task.Run(() =>
         {
-            var inventory = InstalledPrograms.Read();
-            var results = new List<LocalProgram>();
+            var inventory = programs.Count > 0 && catalog.Apps.Count > 0 ? InstalledPrograms.Read() : new InstalledPrograms();
             foreach (var program in programs)
             {
+                token.ThrowIfCancellationRequested();
+                var target = inventory.Target(program.Path);
                 var apps = catalog.Apps.Where(a => program.CatalogId.Length > 0 ? a.Id == program.CatalogId && program.HostFingerprint == fingerprint
                     : InstalledPrograms.Name(program.Name) == InstalledPrograms.Name(a.Name) || InstalledPrograms.Name(program.Name) == InstalledPrograms.Name(a.GitHubRepository.Split('/').Last())).ToArray();
                 if (apps.Length != 1 || Platforms.Latest(apps[0], Platforms.Current) is null) continue;
@@ -593,12 +665,23 @@ internal sealed class MainForm : Form
                 InstalledPrograms.KeepConfirmedVersion(found, program);
                 found.CatalogId = apps[0].Id; found.HostFingerprint = fingerprint; found.InstalledPlatform = Platforms.Current;
                 // Preserve registered shortcuts and their launch arguments while the target is unchanged.
-                if (InstalledPrograms.Executable(program.Path).Equals(InstalledPrograms.Executable(found.Path), StringComparison.OrdinalIgnoreCase)) found.Path = program.Path;
-                if (System.Text.Json.JsonSerializer.Serialize(found) != System.Text.Json.JsonSerializer.Serialize(program)) results.Add(found);
+                if (!target.Equals(inventory.Target(found.Path), StringComparison.OrdinalIgnoreCase)) { moved.Add(found); continue; }
+                found.Path = program.Path;
+                if (System.Text.Json.JsonSerializer.Serialize(found) == System.Text.Json.JsonSerializer.Serialize(program)) continue;
+                AppState.ValidateLaunchPath(found.Path);
+                metadata.Add(found.Id, found);
             }
-            return results;
-        });
-        foreach (var program in detected) _state.SaveProgram(program);
+            return inventory;
+        }, token);
+        token.ThrowIfCancellationRequested();
+        _inventory = detected;
+        if (metadata.Count > 0)
+        {
+            var next = AppState.Clone(_state.Settings);
+            next.Programs = next.Programs.Select(p => metadata.TryGetValue(p.Id, out var updated) ? updated : p).ToList();
+            _state.CommitSettings(next);
+        }
+        foreach (var program in moved) _state.SaveProgram(program);
         Render();
     }
 
@@ -711,8 +794,7 @@ internal sealed class MainForm : Form
     {
         // Saving the new name can wait for the next sync; what was published is shown either way.
         try { FollowRenamedRepositories(result); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
-        _published = result.Catalog;
-        LoadCatalogs(); Render();
+        LoadCatalogs(result.Catalog); Render();
         _progress.Style = ProgressBarStyle.Continuous; _progress.Value = 100;
         var failed = result.Checks.Count(c => c.App is null);
         _status.Text = $"GitHub 동기화 완료 · 성공 {result.Checks.Count - failed}개 · 확인 필요 {failed}개 · 설치 파일은 요청할 때 받습니다.";
@@ -1006,7 +1088,7 @@ internal sealed class MainForm : Form
                 }
                 if (!_busy) _status.Text = "Program Manager " + update.Release.Version + " 업데이트 가능 · 트레이의 ‘업데이트’ 메뉴에서 선택";
             }
-            Render();
+            UpdateSummary();
             return true;
         }
         catch (OperationCanceledException) { }
@@ -1077,6 +1159,7 @@ internal sealed class MainForm : Form
     private async Task ApplySettingsAsync(Dialogs.SettingsChange change, CancellationToken token)
     {
             if (_busy) throw new InvalidOperationException("진행 중인 작업이 끝난 뒤 설정을 적용하세요.");
+            await StopAutomaticRefreshAsync();
             string protectedPairing = _state.Settings.PairingProtected;
             CachedCatalog? newCache = null;
             if (change.NewPairing.Length > 0)
@@ -1120,13 +1203,19 @@ internal sealed class MainForm : Form
     {
         if (_server != null) { await _server.StopAsync(); _server.Dispose(); _server = null; }
         if (!_state.Settings.HostEnabled) { _hostStatus = "설정 → 일반에서 호스트 역할을 켜면 배포 목록을 관리할 수 있습니다."; return; }
-        _identity ??= await Task.Run(() => HostIdentity.LoadOrCreate(Path.Combine(_state.Root, "identity")));
+        if (_identity is null)
+        {
+            var identity = await Task.Run(() => HostIdentity.LoadOrCreate(Path.Combine(_state.Root, "identity")));
+            if (IsDisposed || _quitting) { identity.Dispose(); return; }
+            _identity = identity;
+        }
         string githubStatus = "";
         if (_state.Settings.GitHubRepositories.Count > 0)
         {
             try { await ConfigureGitHubAsync(CancellationToken.None); }
             catch (InvalidOperationException) { githubStatus = " · GitHub 로그인을 확인하세요. 보관된 파일은 계속 제공됩니다."; }
         }
+        if (IsDisposed || _quitting) return;
         var server = new CatalogServer(_state.Store, _identity)
         {
             ManagerUpdates = _managerUpdater.Store,
@@ -1145,7 +1234,7 @@ internal sealed class MainForm : Form
                         if (IsDisposed) return;
                         // Saving the new name can wait for the next check; the list is shown either way.
                         try { FollowRenamedRepositories(result); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
-                        LoadCatalogs(); Render();
+                        LoadCatalogs(result.Catalog); Render();
                     }));
                 }
                 catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
@@ -1168,7 +1257,14 @@ internal sealed class MainForm : Form
         _progress.Visible = _cancel.Visible = true;
         _status.Text = message;
         Exception? failure = null;
-        try { await work(_operation.Token); if (!IsDisposed && _status.Text == message) _status.Text = "준비 완료"; return true; }
+        try
+        {
+            await StopAutomaticRefreshAsync();
+            _operation.Token.ThrowIfCancellationRequested();
+            await work(_operation.Token);
+            if (!IsDisposed && _status.Text == message) _status.Text = "준비 완료";
+            return true;
+        }
         catch (Exception) when (_operation.IsCancellationRequested) { if (!IsDisposed) _status.Text = "작업이 취소되었습니다."; }
         catch (Exception ex) { failure = ex; if (!IsDisposed) _status.Text = "작업 실패 · 기존 프로그램은 계속 실행할 수 있습니다."; }
         finally
@@ -1189,6 +1285,7 @@ internal sealed class MainForm : Form
     {
         if (_busy) { ShowManager(); _status.Text = "진행 중인 작업을 완료하거나 취소한 뒤 종료하세요."; return; }
         _quitting = true;
+        await StopAutomaticRefreshAsync();
         if (_server != null) await _server.StopAsync();
         Close();
     }
@@ -1215,6 +1312,7 @@ internal sealed class MainForm : Form
         {
             _disposed = true;
             _operation?.Cancel();
+            _automatic?.Cancel();
             _actions.Dispose();
             _managerTimer.Dispose();
             _managerLifetime.Cancel();
